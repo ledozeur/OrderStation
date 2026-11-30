@@ -189,3 +189,22 @@ async def get_order_with_lines(db: AsyncSession, order_id: UUID) -> Order:
         .execution_options(populate_existing=True)
     )
     return result.scalar_one()
+
+
+async def sync_status_from_lines(db: AsyncSession, order_id: UUID) -> None:
+    """in_procurement -> completed, когда все строки received/cancelled (K-W3-04).
+
+    Пустой заказ не закрываем. flush нужен из-за autoflush=False: без него запрос
+    не увидит только что изменённый статус строки.
+    """
+    await db.flush()
+    order = await get_order_or_404(db, order_id)
+    if order.status != OrderStatus.in_procurement:
+        return
+    statuses = (
+        await db.scalars(select(OrderLine.procurement_status).where(OrderLine.order_id == order_id))
+    ).all()
+    if statuses and all(
+        s in (ProcurementStatus.received, ProcurementStatus.cancelled) for s in statuses
+    ):
+        order.status = OrderStatus.completed

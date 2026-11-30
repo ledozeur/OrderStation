@@ -7,7 +7,7 @@ from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.customer import Customer
-from app.models.order import Order, OrderLine, ProcurementStatus
+from app.models.order import Order, OrderLine, OrderStatus, ProcurementStatus
 from app.models.part import Part
 from app.models.user import User, UserRole
 from app.services.procurement_service import (
@@ -269,3 +269,94 @@ async def test_patch_procurement_404_and_401(
         headers=auth_headers,
     )
     assert not_found.status_code == 404
+
+
+async def _seed_order_with_lines(
+    session_factory: async_sessionmaker[AsyncSession],
+    suffix: str,
+    count: int,
+    order_status: OrderStatus,
+) -> tuple[uuid.UUID, list[uuid.UUID]]:
+    async with session_factory() as db:
+        customer = Customer(name=f"Заказчик {suffix}")
+        db.add(customer)
+        await db.flush()
+        order = Order(number=f"ORD-2026-{suffix}", customer_id=customer.id, status=order_status)
+        db.add(order)
+        await db.flush()
+        lines = []
+        for i in range(count):
+            part = Part(sku=f"SKU-{suffix}-{i}", name=f"Деталь {i}")
+            db.add(part)
+            await db.flush()
+            line = OrderLine(order_id=order.id, part_id=part.id, quantity=1)
+            db.add(line)
+            lines.append(line)
+        await db.commit()
+        return order.id, [line.id for line in lines]
+
+
+async def _move(client, headers, order_id, line_id, *steps: str) -> None:
+    for step in steps:
+        resp = await client.patch(
+            f"/api/v1/orders/{order_id}/lines/{line_id}/procurement",
+            json={"procurement_status": step},
+            headers=headers,
+        )
+        assert resp.status_code == 200, resp.text
+
+
+async def _order_status(client, headers, order_id) -> str:
+    resp = await client.get(f"/api/v1/orders/{order_id}", headers=headers)
+    return resp.json()["status"]
+
+
+@pytest.mark.asyncio
+async def test_order_completed_when_all_lines_received_or_cancelled(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    order_id, (line_a, line_b) = await _seed_order_with_lines(
+        session_factory, "00201", 2, OrderStatus.in_procurement
+    )
+
+    await _move(client, auth_headers, order_id, line_a, "ordered", "in_transit", "received")
+    # Вторая строка ещё не закрыта: заказ остаётся в работе.
+    assert await _order_status(client, auth_headers, order_id) == "in_procurement"
+
+    await _move(client, auth_headers, order_id, line_b, "cancelled")
+    assert await _order_status(client, auth_headers, order_id) == "completed"
+
+
+@pytest.mark.asyncio
+async def test_order_not_completed_while_line_in_transit(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    order_id, (line_a, line_b) = await _seed_order_with_lines(
+        session_factory, "00202", 2, OrderStatus.in_procurement
+    )
+
+    await _move(client, auth_headers, order_id, line_a, "ordered", "in_transit", "received")
+    await _move(client, auth_headers, order_id, line_b, "ordered", "in_transit")
+
+    assert await _order_status(client, auth_headers, order_id) == "in_procurement"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("order_status", [OrderStatus.draft, OrderStatus.confirmed])
+async def test_order_not_in_procurement_is_not_auto_completed(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+    order_status: OrderStatus,
+):
+    order_id, (line_id,) = await _seed_order_with_lines(
+        session_factory, f"003{order_status.value[:2]}", 1, order_status
+    )
+
+    await _move(client, auth_headers, order_id, line_id, "ordered", "in_transit", "received")
+
+    assert await _order_status(client, auth_headers, order_id) == order_status.value

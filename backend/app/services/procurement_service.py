@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.order import Order, OrderLine, ProcurementStatus
 from app.models.part import Part
 from app.schemas.procurement import OrderLineRead
+from app.services import order_service
 
 ALLOWED_PROCUREMENT_TRANSITIONS: dict[ProcurementStatus, set[ProcurementStatus]] = {
     ProcurementStatus.not_ordered: {
@@ -110,6 +111,8 @@ async def update_line_procurement(
         line.actual_delivery_date = actual_delivery_date
     if "note" in updated_fields or note is not None:
         line.note = note
+    if procurement_status is not None:
+        await order_service.sync_status_from_lines(db, order_id)
 
     await db.commit()
     await db.refresh(line)
