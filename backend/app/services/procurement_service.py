@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.order import Order, OrderLine, OrderStatus, ProcurementStatus
 from app.models.part import Part
-from app.schemas.procurement import OrderLineRead
+from app.schemas.procurement import OrderLineRead, ProcurementBulkItem
 from app.services import order_service
 
 ALLOWED_PROCUREMENT_TRANSITIONS: dict[ProcurementStatus, set[ProcurementStatus]] = {
@@ -151,6 +151,36 @@ async def update_line_procurement(
     await db.commit()
     await db.refresh(line)
     return line
+
+
+async def bulk_update_line_procurement(
+    db: AsyncSession,
+    order_id: UUID,
+    items: list[ProcurementBulkItem],
+) -> list[OrderLine]:
+    order = await order_service.get_order_or_404(db, order_id)
+    _ensure_order_allows_procurement(order)
+
+    updated_lines: list[OrderLine] = []
+    for item in items:
+        line = await get_order_line_or_404(db, order_id, item.line_id)
+        _apply_line_procurement_changes(
+            line,
+            procurement_status=item.procurement_status,
+            supplier_name=item.supplier_name,
+            expected_delivery_date=item.expected_delivery_date,
+            actual_delivery_date=item.actual_delivery_date,
+            note=item.note,
+            fields_set=item.model_fields_set,
+        )
+        updated_lines.append(line)
+
+    await db.flush()
+    await order_service.sync_status_from_lines(db, order_id)
+    await db.commit()
+    for line in updated_lines:
+        await db.refresh(line)
+    return updated_lines
 
 
 async def list_order_lines(db: AsyncSession, order_id: UUID) -> list[OrderLineRead]:
