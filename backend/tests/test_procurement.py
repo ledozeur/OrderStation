@@ -398,3 +398,171 @@ async def test_order_auto_transitions_to_in_procurement_on_first_ordered_line(
     order_resp = await client.get(f"/api/v1/orders/{order_id}", headers=auth_headers)
     assert order_resp.status_code == 200
     assert order_resp.json()["status"] == "in_procurement"
+
+
+async def _seed_order_with_lines(
+    session_factory: async_sessionmaker[AsyncSession], suffix: str, lines_count: int
+) -> tuple[uuid.UUID, list[uuid.UUID]]:
+    """Заказ в статусе confirmed с `lines_count` строками (по одной детали на строку)."""
+    async with session_factory() as db:
+        customer = Customer(name=f"Заказчик {suffix}")
+        parts = [
+            Part(sku=f"SKU-{suffix}-{i}", name=f"Деталь {suffix}-{i}") for i in range(lines_count)
+        ]
+        db.add_all([customer, *parts])
+        await db.flush()
+
+        order = Order(
+            number=f"ORD-2026-{suffix}",
+            customer_id=customer.id,
+            status=OrderStatus.confirmed,
+        )
+        db.add(order)
+        await db.flush()
+
+        lines = [OrderLine(order_id=order.id, part_id=part.id, quantity=1) for part in parts]
+        db.add_all(lines)
+        await db.commit()
+        return order.id, [line.id for line in lines]
+
+
+async def _patch_line(
+    client: AsyncClient,
+    headers: dict[str, str],
+    order_id: uuid.UUID,
+    line_id: uuid.UUID,
+    new_status: str,
+):
+    return await client.patch(
+        f"/api/v1/orders/{order_id}/lines/{line_id}/procurement",
+        json={"procurement_status": new_status},
+        headers=headers,
+    )
+
+
+async def _walk_line_to_received(
+    client: AsyncClient, headers: dict[str, str], order_id: uuid.UUID, line_id: uuid.UUID
+) -> None:
+    """Проводит строку по цепочке ordered -> in_transit -> received."""
+    for step in ("ordered", "in_transit", "received"):
+        resp = await _patch_line(client, headers, order_id, line_id, step)
+        assert resp.status_code == 200, resp.text
+
+
+async def _order_status(client: AsyncClient, headers: dict[str, str], order_id: uuid.UUID) -> str:
+    resp = await client.get(f"/api/v1/orders/{order_id}", headers=headers)
+    assert resp.status_code == 200, resp.text
+    return resp.json()["status"]
+
+
+@pytest.mark.asyncio
+async def test_order_completed_when_all_lines_received(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    order_id, (l1, l2) = await _seed_order_with_lines(session_factory, "DONE1", 2)
+
+    await _walk_line_to_received(client, auth_headers, order_id, l1)
+    assert await _order_status(client, auth_headers, order_id) == "in_procurement"
+
+    await _walk_line_to_received(client, auth_headers, order_id, l2)
+    assert await _order_status(client, auth_headers, order_id) == "completed"
+
+
+@pytest.mark.asyncio
+async def test_order_completed_when_lines_are_received_or_cancelled(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    order_id, (l1, l2) = await _seed_order_with_lines(session_factory, "DONE2", 2)
+
+    # Отмена строки без заказа: закупка не началась, статус заказа не меняется.
+    cancel = await _patch_line(client, auth_headers, order_id, l1, "cancelled")
+    assert cancel.status_code == 200, cancel.text
+    assert await _order_status(client, auth_headers, order_id) == "confirmed"
+
+    await _walk_line_to_received(client, auth_headers, order_id, l2)
+    assert await _order_status(client, auth_headers, order_id) == "completed"
+
+
+@pytest.mark.asyncio
+async def test_order_stays_in_procurement_while_any_line_is_unfinished(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    order_id, (l1, l2) = await _seed_order_with_lines(session_factory, "DONE3", 2)
+
+    await _walk_line_to_received(client, auth_headers, order_id, l1)
+    for step in ("ordered", "in_transit"):
+        resp = await _patch_line(client, auth_headers, order_id, l2, step)
+        assert resp.status_code == 200, resp.text
+
+    # Вторая строка в пути, но не получена.
+    assert await _order_status(client, auth_headers, order_id) == "in_procurement"
+
+
+@pytest.mark.asyncio
+async def test_bulk_patch_completes_order_when_all_lines_received(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    order_id, line_ids = await _seed_order_with_lines(session_factory, "DONE4", 3)
+    url = f"/api/v1/orders/{order_id}/lines/procurement-bulk"
+
+    async def bulk(new_status: str) -> None:
+        resp = await client.patch(
+            url,
+            json=[{"line_id": str(lid), "procurement_status": new_status} for lid in line_ids],
+            headers=auth_headers,
+        )
+        assert resp.status_code == 200, resp.text
+
+    await bulk("ordered")
+    assert await _order_status(client, auth_headers, order_id) == "in_procurement"
+    await bulk("in_transit")
+    assert await _order_status(client, auth_headers, order_id) == "in_procurement"
+    await bulk("received")
+    assert await _order_status(client, auth_headers, order_id) == "completed"
+
+
+@pytest.mark.asyncio
+async def test_order_with_all_lines_cancelled_becomes_completed(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    """Фиксирует текущее поведение: все строки cancelled -> заказ completed, не cancelled.
+
+    Если решите, что такой заказ должен закрываться иначе (например, требовать хотя бы одну
+    received), поправьте условие в order_service.sync_status_from_lines и этот тест.
+    """
+    order_id, (l1, l2) = await _seed_order_with_lines(session_factory, "DONE5", 2)
+
+    for line_id in (l1, l2):
+        resp = await _patch_line(client, auth_headers, order_id, line_id, "cancelled")
+        assert resp.status_code == 200, resp.text
+
+    assert await _order_status(client, auth_headers, order_id) == "completed"
+
+
+@pytest.mark.asyncio
+async def test_completed_order_rejects_further_procurement_changes(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    session_factory: async_sessionmaker[AsyncSession],
+):
+    order_id, (l1,) = await _seed_order_with_lines(session_factory, "DONE6", 1)
+    await _walk_line_to_received(client, auth_headers, order_id, l1)
+    assert await _order_status(client, auth_headers, order_id) == "completed"
+
+    resp = await client.patch(
+        f"/api/v1/orders/{order_id}/lines/{l1}/procurement",
+        json={"note": "Правка после закрытия"},
+        headers=auth_headers,
+    )
+
+    assert resp.status_code == 409
