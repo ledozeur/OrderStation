@@ -123,6 +123,21 @@ ruff check .
 pytest
 ```
 
+### Сквозная e2e-демонстрация
+
+Автономный прогон всего бизнес-сценария (логин → заказчик → каталог и BOM → создание заказа → закупка позиций → отчёты):
+
+```powershell
+cd backend
+python scripts/demo_walkthrough.py
+```
+
+Для проверки против уже запущенного сервера (`uvicorn`):
+
+```powershell
+python scripts/demo_walkthrough.py --base-url http://127.0.0.1:8000
+```
+
 ---
 
 ## Структура каталогов
