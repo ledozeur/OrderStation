@@ -111,6 +111,35 @@ async def update_order(_: ManagerUser, db: DbSession, order_id: UUID, body: Orde
 
 
 @router.post(
+    "/{order_id}/confirm",
+    response_model=OrderRead,
+    summary="Подтвердить заказ (draft → confirmed)",
+    description="Нужна хотя бы одна позиция. Ставит `confirmed_at`.",
+    responses={
+        404: {"description": "Заказ не найден"},
+        409: {"description": "Заказ не в статусе draft"},
+        422: {"description": "В заказе нет позиций"},
+    },
+)
+async def confirm_order(_: ManagerUser, db: DbSession, order_id: UUID) -> Order:
+    return await order_service.confirm_order(db, order_id)
+
+
+@router.post(
+    "/{order_id}/cancel",
+    response_model=OrderRead,
+    summary="Отменить заказ",
+    description="Разрешено из draft, confirmed, in_procurement. Из completed и cancelled нельзя.",
+    responses={
+        404: {"description": "Заказ не найден"},
+        409: {"description": "Заказ уже completed или cancelled"},
+    },
+)
+async def cancel_order(_: ManagerUser, db: DbSession, order_id: UUID) -> Order:
+    return await order_service.cancel_order(db, order_id)
+
+
+@router.post(
     "/{order_id}/apply-template",
     response_model=OrderWithLinesRead,
     # остальные параметры без изменений
