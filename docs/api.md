@@ -1,6 +1,6 @@
 # OrderStation API: примеры curl
 
-Все примеры идут по одному сквозному сценарию: **логин → заказ → шаблон BOM → закупка → отчёты**.
+Все примеры идут по одному сквозному сценарию: **логин → заказ → шаблон BOM → подтверждение → закупка → отчёты**.
 Интерактивная документация (Swagger): http://127.0.0.1:8000/docs
 
 - Базовый URL: `http://127.0.0.1:8000/api/v1`
@@ -25,6 +25,9 @@ uvicorn app.main:app --reload
 ```bash
 BASE=http://127.0.0.1:8000/api/v1
 ```
+
+Весь сценарий одной командой: `python scripts/demo_walkthrough.py`
+(или `--base-url http://127.0.0.1:8000` для уже запущенного сервера).
 
 ---
 
@@ -56,7 +59,7 @@ TOKEN=$(curl -s -X POST "$BASE/auth/login" \
 
 ---
 
-## 2. Создание заказа
+## 2. Заказ: создание, подтверждение, отмена
 
 Сначала найдите ID заказчика из seed (или создайте нового: `POST /customers` с `{"name": "..."}`):
 
@@ -94,6 +97,28 @@ curl -s -X POST "$BASE/orders" \
 
 Список заказов: `GET /orders?status=draft&customer_id=<ID>&overdue=true&limit=50&offset=0`
 
+Подтверждение заказа (только `manager`; делается **после** добавления позиций, см. раздел 3):
+
+```bash
+curl -s -X POST "$BASE/orders/<ORDER_ID>/confirm" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+- `draft → confirmed`, проставляется `confirmed_at`.
+- В заказе должна быть хотя бы одна позиция, иначе `422`.
+- Заказ не в `draft` (в том числе повторный confirm): `409`. Нет заказа: `404`.
+
+Отмена заказа (только `manager`):
+
+```bash
+curl -s -X POST "$BASE/orders/<ORDER_ID>/cancel" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+- Разрешена из `draft`, `confirmed`, `in_procurement`.
+- Из `completed` и `cancelled`: `409`. Нет заказа: `404`.
+- Позиции заказа при отмене не меняются.
+
 ---
 
 ## 3. Применение шаблона BOM (apply-template)
@@ -127,24 +152,15 @@ curl -s -X POST "$BASE/orders/<ORDER_ID>/apply-template" \
 curl -s "$BASE/orders/<ORDER_ID>/lines" -H "Authorization: Bearer $TOKEN"
 ```
 
+После этого подтвердите заказ (`POST /orders/<ORDER_ID>/confirm`, см. раздел 2).
+
 ---
 
 ## 4. Закупка: PATCH статуса позиции
 
 Закупку ведут `procurement` и `manager`. Закупка возможна только для заказа в статусе
-`confirmed` или `in_procurement`, иначе `409`.
-
-> **Важно: в текущей версии нет `POST /orders/{id}/confirm`** (задача K-W2-05).
-> Пока её нет, переведите заказ в `confirmed` напрямую в базе:
->
-> ```bash
-> # SQLite
-> sqlite3 backend/orderstation.db "UPDATE orders SET status='confirmed', confirmed_at=CURRENT_TIMESTAMP WHERE number='ORD-2026-00001';"
-> # PostgreSQL
-> docker compose exec db psql -U orderstation -d orderstation -c "UPDATE orders SET status='confirmed', confirmed_at=now() WHERE number='ORD-2026-00001';"
-> ```
->
-> Когда confirm появится, замените этот шаг на вызов API и удалите эту врезку.
+`confirmed` или `in_procurement`, иначе `409`. Поэтому сначала подтвердите заказ
+(раздел 2).
 
 Логин закупщика:
 
@@ -267,7 +283,7 @@ curl -s -X POST "$BASE/parts/import" \
 | `401` | нет токена, токен просрочен или неверен |
 | `403` | роль не подходит (например, `viewer` пытается изменить данные) |
 | `404` | заказ, заказчик, шаблон, деталь или позиция не найдены |
-| `409` | конфликт: заказ не в `draft`, недопустимый переход закупки, дубль `sku`/`code`, неактивный шаблон |
-| `422` | неверный формат данных: UUID, дата, пустое `name`, `limit` вне диапазона |
+| `409` | конфликт: заказ не в `draft` (apply-template, confirm, PATCH), недопустимая отмена или переход закупки, дубль `sku`/`code`, неактивный шаблон |
+| `422` | неверный формат данных: UUID, дата, пустое `name`, `limit` вне диапазона; confirm заказа без позиций |
 
 Тело ошибки: `{"detail": "Текст причины"}`.
