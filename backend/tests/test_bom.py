@@ -116,34 +116,40 @@ async def test_6_delete_bom_template(client: AsyncClient, auth_headers: dict[str
     assert del_resp.status_code == 204
 
     get_resp = await client.get(f"/api/v1/bom-templates/{tpl_id}", headers=auth_headers)
-    assert get_resp.status_code == 404
+    assert get_resp.status_code == 200
+    assert get_resp.json()["is_active"] is False
+
+    list_resp = await client.get("/api/v1/bom-templates", headers=auth_headers)
+    assert all(item["id"] != tpl_id for item in list_resp.json())
 
 
 @pytest.mark.asyncio
-async def test_7_add_bom_item_and_duplicate_conflict(
+async def test_7_add_inactive_part_to_bom_returns_409(
     client: AsyncClient, auth_headers: dict[str, str]
 ):
-    part_id = await _create_part(client, auth_headers, "BOM-MOT-1", "Мотор BOM")
-    r_tpl = await client.post(
-        "/api/v1/bom-templates", json={"code": "BOM-ITEMS", "name": "Сборный"}, headers=auth_headers
-    )
-    tpl_id = r_tpl.json()["id"]
-
-    item_resp = await client.post(
-        f"/api/v1/bom-templates/{tpl_id}/items",
-        json={"part_id": part_id, "quantity": 4, "note": "Лучевые моторы"},
+    part_resp = await client.post(
+        "/api/v1/parts",
+        json={"sku": "BOM-INACT-1", "name": "Архивная деталь"},
         headers=auth_headers,
     )
-    assert item_resp.status_code == 201
-    assert float(item_resp.json()["quantity"]) == 4.0
+    part_id = part_resp.json()["id"]
 
-    # Дубликат той же запчасти в одном шаблоне -> 409
-    dup_resp = await client.post(
-        f"/api/v1/bom-templates/{tpl_id}/items",
-        json={"part_id": part_id, "quantity": 2},
+    del_part = await client.delete(f"/api/v1/parts/{part_id}", headers=auth_headers)
+    assert del_part.status_code == 204
+
+    tpl_resp = await client.post(
+        "/api/v1/bom-templates",
+        json={"code": "BOM-INACT-TPL", "name": "Шаблон с неактивной деталью"},
         headers=auth_headers,
     )
-    assert dup_resp.status_code == 409
+    tpl_id = tpl_resp.json()["id"]
+
+    add_resp = await client.post(
+        f"/api/v1/bom-templates/{tpl_id}/items",
+        json={"part_id": part_id, "quantity": 1},
+        headers=auth_headers,
+    )
+    assert add_resp.status_code == 409
 
 
 @pytest.mark.asyncio

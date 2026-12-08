@@ -79,7 +79,7 @@ async def update_template(
 
 async def delete_template(db: AsyncSession, template_id: UUID) -> None:
     template = await get_template_or_404(db, template_id)
-    await db.delete(template)
+    template.is_active = False
     await db.commit()
 
 
@@ -92,6 +92,11 @@ async def add_template_item(
     part = part_res.scalar_one_or_none()
     if part is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Запчасть не найдена")
+    if not part.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Нельзя добавить неактивную запчасть в шаблон BOM",
+        )
 
     dup_res = await db.execute(
         select(BomTemplateItem).where(

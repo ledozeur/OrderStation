@@ -158,6 +158,12 @@ async def bulk_update_line_procurement(
     order_id: UUID,
     items: list[ProcurementBulkItem],
 ) -> list[OrderLine]:
+    if len({item.line_id for item in items}) != len(items):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="В списке массового обновления есть дублирующиеся line_id",
+        )
+
     order = await order_service.get_order_or_404(db, order_id)
     _ensure_order_allows_procurement(order)
 
