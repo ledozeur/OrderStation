@@ -34,4 +34,4 @@ async def test_demo_walkthrough_e2e(
             await db.commit()
         await seed_all(db)
 
-    await run_walkthrough(client, use_local_db=False)
+    await run_walkthrough(client)
