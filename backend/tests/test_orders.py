@@ -7,7 +7,7 @@ import pytest_asyncio
 from httpx import AsyncClient
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.models.order import Order, OrderStatus
+from app.models.order import Order, OrderLine, OrderStatus
 from app.models.user import User, UserRole
 from app.services import order_service
 from app.utils.order_number import format_order_number
@@ -550,3 +550,76 @@ async def test_list_orders_overdue_excludes_closed_orders(
         draft["number"],
         in_procurement["number"],
     }
+
+
+async def add_line(session_factory, order_id: str, part_id: str) -> None:
+    async with session_factory() as session:
+        session.add(OrderLine(order_id=uuid.UUID(order_id), part_id=uuid.UUID(part_id)))
+        await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_confirm_order(client, auth_headers, customer_id, session_factory) -> None:
+    order = await create_order(client, auth_headers, customer_id)
+    part = await client.post(
+        "/api/v1/parts", headers=auth_headers, json={"sku": "P-1", "name": "Д"}
+    )
+    await add_line(session_factory, order["id"], part.json()["id"])
+
+    response = await client.post(f"{URL}/{order['id']}/confirm", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "confirmed"
+    assert response.json()["confirmed_at"] is not None
+
+
+@pytest.mark.asyncio
+async def test_confirm_order_without_lines_returns_422(client, auth_headers, customer_id) -> None:
+    order = await create_order(client, auth_headers, customer_id)
+    response = await client.post(f"{URL}/{order['id']}/confirm", headers=auth_headers)
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_confirm_twice_returns_409(
+    client, auth_headers, customer_id, session_factory
+) -> None:
+    order = await create_order(client, auth_headers, customer_id)
+    await set_status(session_factory, order["id"], OrderStatus.confirmed)
+    response = await client.post(f"{URL}/{order['id']}/confirm", headers=auth_headers)
+    assert response.status_code == 409
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "src", [OrderStatus.draft, OrderStatus.confirmed, OrderStatus.in_procurement]
+)
+async def test_cancel_allowed_statuses(
+    client, auth_headers, customer_id, session_factory, src
+) -> None:
+    order = await create_order(client, auth_headers, customer_id)
+    await set_status(session_factory, order["id"], src)
+    response = await client.post(f"{URL}/{order['id']}/cancel", headers=auth_headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "cancelled"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("src", [OrderStatus.completed, OrderStatus.cancelled])
+async def test_cancel_closed_order_returns_409(
+    client, auth_headers, customer_id, session_factory, src
+) -> None:
+    order = await create_order(client, auth_headers, customer_id)
+    await set_status(session_factory, order["id"], src)
+    response = await client.post(f"{URL}/{order['id']}/cancel", headers=auth_headers)
+    assert response.status_code == 409
+
+
+@pytest.mark.asyncio
+async def test_confirm_and_cancel_forbidden_for_viewer(
+    client, auth_headers, viewer_headers, customer_id
+) -> None:
+    order = await create_order(client, auth_headers, customer_id)
+    for action in ("confirm", "cancel"):
+        response = await client.post(f"{URL}/{order['id']}/{action}", headers=viewer_headers)
+        assert response.status_code == 403

@@ -1,8 +1,8 @@
-from datetime import date
+from datetime import UTC, date, datetime
 from uuid import UUID
 
 from fastapi import HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
@@ -104,6 +104,47 @@ async def update_order(db: AsyncSession, order_id: UUID, payload: OrderUpdate) -
 
     for key, value in data.items():
         setattr(order, key, value)
+    await db.flush()
+    await db.refresh(order)
+    return order
+
+
+async def confirm_order(db: AsyncSession, order_id: UUID) -> Order:
+    """draft -> confirmed. Нужна хотя бы одна строка. Ставит confirmed_at."""
+    order = await get_order_or_404(db, order_id)
+    if order.status != OrderStatus.draft:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Подтвердить можно только заказ в статусе draft, сейчас: {order.status}",
+        )
+    lines_count = await db.scalar(
+        select(func.count()).select_from(OrderLine).where(OrderLine.order_id == order.id)
+    )
+    if not lines_count:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="Нельзя подтвердить заказ без позиций",
+        )
+    order.status = OrderStatus.confirmed
+    order.confirmed_at = datetime.now(UTC)
+    await db.flush()
+    await db.refresh(order)
+    return order
+
+
+CANCELLABLE_STATUSES = (OrderStatus.draft, OrderStatus.confirmed, OrderStatus.in_procurement)
+
+
+async def cancel_order(db: AsyncSession, order_id: UUID) -> Order:
+    """draft / confirmed / in_procurement -> cancelled. Из completed и cancelled нельзя."""
+    order = await get_order_or_404(db, order_id)
+    if order.status not in CANCELLABLE_STATUSES:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Отменить можно заказ в статусе draft, confirmed или in_procurement, "
+            f"сейчас: {order.status}",
+        )
+    order.status = OrderStatus.cancelled
     await db.flush()
     await db.refresh(order)
     return order

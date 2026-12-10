@@ -400,6 +400,23 @@ async def test_order_auto_transitions_to_in_procurement_on_first_ordered_line(
     assert order_resp.json()["status"] == "in_procurement"
 
 
+@pytest.mark.asyncio
+async def test_bulk_patch_procurement_duplicate_line_id_422(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+):
+    dup_id = str(uuid.uuid4())
+    resp = await client.patch(
+        f"/api/v1/orders/{uuid.uuid4()}/lines/procurement-bulk",
+        json=[
+            {"line_id": dup_id, "procurement_status": "ordered"},
+            {"line_id": dup_id, "procurement_status": "in_transit"},
+        ],
+        headers=auth_headers,
+    )
+    assert resp.status_code == 422
+
+
 async def _seed_order_with_lines(
     session_factory: async_sessionmaker[AsyncSession], suffix: str, lines_count: int
 ) -> tuple[uuid.UUID, list[uuid.UUID]]:
