@@ -79,24 +79,6 @@ class OrderLineRead(BaseModel):
         description="template — скопирована из шаблона BOM, manual — добавлена вручную."
     )
     procurement_status: ProcurementStatus
-    note: str | None
-
-
-class OrderDetailRead(OrderRead):
-    """Заказ вместе со строками."""
-
-    lines: list[OrderLineRead]
-
-
-class OrderLineRead(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: UUID
-    order_id: UUID
-    part_id: UUID
-    quantity: Decimal
-    source: OrderLineSource
-    procurement_status: ProcurementStatus
     supplier_name: str | None
     expected_delivery_date: date | None
     actual_delivery_date: date | None
