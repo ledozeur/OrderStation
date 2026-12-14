@@ -150,3 +150,18 @@ async def test_import_parts_csv_invalid_headers_422(
         headers=auth_headers,
     )
     assert resp.status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_import_parts_csv_exceeds_1000_rows_422(
+    client: AsyncClient, auth_headers: dict[str, str]
+):
+    rows = ["sku,name"] + [f"CSV-LIM-{i},Деталь {i}" for i in range(1001)]
+    csv_bytes = "\n".join(rows).encode("utf-8")
+
+    resp = await client.post(
+        "/api/v1/parts/import",
+        files={"file": ("too_many.csv", csv_bytes, "text/csv")},
+        headers=auth_headers,
+    )
+    assert resp.status_code == 422
