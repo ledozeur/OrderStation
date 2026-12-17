@@ -10,7 +10,6 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.models.order import (
     Order,
     OrderLine,
-    OrderLineSource,
     OrderStatus,
     ProcurementStatus,
 )
@@ -239,17 +238,12 @@ async def test_apply_another_template_replaces_template_lines_and_keeps_manual(
     order_id = await create_order(client, auth_headers)
     await apply_template(client, auth_headers, order_id, first_template)
 
-    # Строку вручную через API пока не добавить: кладём её прямо в базу.
-    async with session_factory() as session:
-        session.add(
-            OrderLine(
-                order_id=uuid.UUID(order_id),
-                part_id=uuid.UUID(frame),
-                quantity=2,
-                source=OrderLineSource.manual,
-            )
-        )
-        await session.commit()
+    manual = await client.post(
+        f"{ORDERS}/{order_id}/lines",
+        headers=auth_headers,
+        json={"part_id": frame, "quantity": 2},
+    )
+    assert manual.status_code == 201, manual.text
 
     response = await apply_template(client, auth_headers, order_id, second_template)
 

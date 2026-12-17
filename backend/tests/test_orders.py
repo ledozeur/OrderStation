@@ -1,10 +1,11 @@
 import re
 import uuid
 from datetime import date, timedelta
+from decimal import Decimal
 
 import pytest
 import pytest_asyncio
-from httpx import AsyncClient
+from httpx import AsyncClient, Response
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.models.order import Order, OrderLine, OrderStatus
@@ -623,3 +624,495 @@ async def test_confirm_and_cancel_forbidden_for_viewer(
     for action in ("confirm", "cancel"):
         response = await client.post(f"{URL}/{order['id']}/{action}", headers=viewer_headers)
         assert response.status_code == 403
+
+
+# --- Ручные позиции  ------------------------------------------------------------------
+
+
+async def create_part(client: AsyncClient, headers: dict[str, str], sku: str) -> str:
+    response = await client.post(
+        "/api/v1/parts", headers=headers, json={"sku": sku, "name": f"Деталь {sku}"}
+    )
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+async def post_line(
+    client: AsyncClient,
+    headers: dict[str, str],
+    order_id: str,
+    part_id: str,
+    quantity: float = 1,
+    **extra: str | None,
+) -> Response:
+    return await client.post(
+        f"{URL}/{order_id}/lines",
+        headers=headers,
+        json={"part_id": part_id, "quantity": quantity, **extra},
+    )
+
+
+def line_url(order_id: str, line_id: str) -> str:
+    return f"{URL}/{order_id}/lines/{line_id}"
+
+
+async def get_lines(client: AsyncClient, headers: dict[str, str], order_id: str) -> list[dict]:
+    response = await client.get(f"{URL}/{order_id}/lines", headers=headers)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def qty(value: object) -> Decimal:
+    """Количество из JSON (строка или число) как Decimal: '2.500' == '2.5'."""
+    return Decimal(str(value))
+
+
+@pytest_asyncio.fixture
+async def draft_order(client: AsyncClient, auth_headers: dict[str, str], customer_id: str) -> dict:
+    return await create_order(client, auth_headers, customer_id)
+
+
+@pytest_asyncio.fixture
+async def part_id(client: AsyncClient, auth_headers: dict[str, str]) -> str:
+    return await create_part(client, auth_headers, "MOT-2216")
+
+
+@pytest_asyncio.fixture
+async def procurement_headers(
+    client: AsyncClient, session_factory: async_sessionmaker[AsyncSession]
+) -> dict[str, str]:
+    """Заголовки авторизации пользователя с ролью procurement."""
+    async with session_factory() as session:
+        session.add(
+            User(
+                email="procurement@example.com",
+                hashed_password=hash_password("procurement"),
+                full_name="Demo Procurement",
+                role=UserRole.procurement,
+            )
+        )
+        await session.commit()
+
+    response = await client.post(
+        "/api/v1/auth/login",
+        data={"username": "procurement@example.com", "password": "procurement"},
+    )
+    assert response.status_code == 200, response.text
+    return {"Authorization": f"Bearer {response.json()['access_token']}"}
+
+
+# 1. POST
+
+
+@pytest.mark.asyncio
+async def test_add_manual_line_returns_201_and_is_listed(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict, part_id: str
+) -> None:
+    response = await post_line(client, auth_headers, draft_order["id"], part_id, 2.5, note="Срочно")
+
+    assert response.status_code == 201, response.text
+    line = response.json()
+    assert line["order_id"] == draft_order["id"]
+    assert line["part_id"] == part_id
+    assert line["part_sku"] == "MOT-2216"
+    assert line["part_name"] == "Деталь MOT-2216"
+    assert qty(line["quantity"]) == Decimal("2.5")
+    assert line["source"] == "manual"
+    assert line["procurement_status"] == "not_ordered"
+    assert line["note"] == "Срочно"
+    assert line["supplier_name"] is None
+    assert line["ordered_at"] is None
+
+    # GET /lines видит ту же строку.
+    lines = await get_lines(client, auth_headers, draft_order["id"])
+    assert [row["id"] for row in lines] == [line["id"]]
+    assert lines[0]["source"] == "manual"
+    assert lines[0]["part_sku"] == "MOT-2216"
+
+
+@pytest.mark.asyncio
+async def test_add_manual_line_without_note(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict, part_id: str
+) -> None:
+    response = await post_line(client, auth_headers, draft_order["id"], part_id)
+
+    assert response.status_code == 201, response.text
+    assert response.json()["note"] is None
+
+
+@pytest.mark.asyncio
+async def test_same_part_can_be_added_twice(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict, part_id: str
+) -> None:
+    first = await post_line(client, auth_headers, draft_order["id"], part_id, 1)
+    second = await post_line(client, auth_headers, draft_order["id"], part_id, 3)
+
+    assert first.status_code == 201, first.text
+    assert second.status_code == 201, second.text
+    assert first.json()["id"] != second.json()["id"]
+    lines = await get_lines(client, auth_headers, draft_order["id"])
+    assert sorted(qty(row["quantity"]) for row in lines) == [Decimal("1"), Decimal("3")]
+
+
+# 2. confirm
+
+
+@pytest.mark.asyncio
+async def test_order_with_only_manual_line_can_be_confirmed(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict, part_id: str
+) -> None:
+    await post_line(client, auth_headers, draft_order["id"], part_id)
+
+    response = await client.post(f"{URL}/{draft_order['id']}/confirm", headers=auth_headers)
+
+    assert response.status_code == 200, response.text
+    assert response.json()["status"] == "confirmed"
+    assert response.json()["confirmed_at"] is not None
+
+
+# 3. PATCH
+
+
+@pytest.mark.asyncio
+async def test_patch_line_changes_quantity_and_note(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict, part_id: str
+) -> None:
+    line = (await post_line(client, auth_headers, draft_order["id"], part_id, 2)).json()
+
+    response = await client.patch(
+        line_url(draft_order["id"], line["id"]),
+        headers=auth_headers,
+        json={"quantity": 5, "note": "Новое примечание"},
+    )
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert qty(body["quantity"]) == Decimal("5")
+    assert body["note"] == "Новое примечание"
+    assert body["part_sku"] == "MOT-2216"
+    assert body["source"] == "manual"
+    lines = await get_lines(client, auth_headers, draft_order["id"])
+    assert qty(lines[0]["quantity"]) == Decimal("5")
+    assert lines[0]["note"] == "Новое примечание"
+
+
+@pytest.mark.asyncio
+async def test_patch_note_null_clears_note_and_keeps_quantity(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict, part_id: str
+) -> None:
+    line = (
+        await post_line(client, auth_headers, draft_order["id"], part_id, 4, note="Было")
+    ).json()
+
+    response = await client.patch(
+        line_url(draft_order["id"], line["id"]), headers=auth_headers, json={"note": None}
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["note"] is None
+    assert qty(response.json()["quantity"]) == Decimal("4")
+
+
+@pytest.mark.asyncio
+async def test_patch_only_quantity_keeps_note(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict, part_id: str
+) -> None:
+    line = (
+        await post_line(client, auth_headers, draft_order["id"], part_id, 4, note="Остаётся")
+    ).json()
+
+    response = await client.patch(
+        line_url(draft_order["id"], line["id"]), headers=auth_headers, json={"quantity": 6}
+    )
+
+    assert response.status_code == 200, response.text
+    assert qty(response.json()["quantity"]) == Decimal("6")
+    assert response.json()["note"] == "Остаётся"
+
+
+@pytest.mark.asyncio
+async def test_patch_template_line_is_allowed(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict, part_id: str
+) -> None:
+    template = await client.post(
+        "/api/v1/bom-templates", headers=auth_headers, json={"code": "TPL-1", "name": "Шаблон"}
+    )
+    template_id = template.json()["id"]
+    item = await client.post(
+        f"/api/v1/bom-templates/{template_id}/items",
+        headers=auth_headers,
+        json={"part_id": part_id, "quantity": 4},
+    )
+    assert item.status_code == 201, item.text
+    applied = await client.post(
+        f"{URL}/{draft_order['id']}/apply-template",
+        headers=auth_headers,
+        json={"template_id": template_id},
+    )
+    assert applied.status_code == 200, applied.text
+    line = (await get_lines(client, auth_headers, draft_order["id"]))[0]
+    assert line["source"] == "template"
+
+    response = await client.patch(
+        line_url(draft_order["id"], line["id"]),
+        headers=auth_headers,
+        json={"quantity": 7, "note": "Правка шаблонной строки"},
+    )
+
+    assert response.status_code == 200, response.text
+    assert response.json()["source"] == "template"
+    assert qty(response.json()["quantity"]) == Decimal("7")
+    assert response.json()["note"] == "Правка шаблонной строки"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("body", [{"quantity": 0}, {"quantity": -1}, {"quantity": None}])
+async def test_patch_line_invalid_quantity_returns_422(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    draft_order: dict,
+    part_id: str,
+    body: dict,
+) -> None:
+    line = (await post_line(client, auth_headers, draft_order["id"], part_id, 2)).json()
+
+    response = await client.patch(
+        line_url(draft_order["id"], line["id"]), headers=auth_headers, json=body
+    )
+
+    assert response.status_code == 422
+    lines = await get_lines(client, auth_headers, draft_order["id"])
+    assert qty(lines[0]["quantity"]) == Decimal("2")
+
+
+# 4. DELETE
+
+
+@pytest.mark.asyncio
+async def test_delete_line_returns_204_and_repeat_returns_404(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict, part_id: str
+) -> None:
+    line = (await post_line(client, auth_headers, draft_order["id"], part_id)).json()
+    url = line_url(draft_order["id"], line["id"])
+
+    deleted = await client.delete(url, headers=auth_headers)
+
+    assert deleted.status_code == 204
+    assert deleted.content == b""
+    assert await get_lines(client, auth_headers, draft_order["id"]) == []
+
+    again = await client.delete(url, headers=auth_headers)
+    assert again.status_code == 404
+    assert again.json()["detail"] == "Позиция не найдена"
+
+
+# 5. Ошибки
+
+
+@pytest.mark.asyncio
+async def test_add_line_unknown_part_returns_404(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict
+) -> None:
+    response = await post_line(client, auth_headers, draft_order["id"], str(uuid.uuid4()))
+
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Запчасть не найдена"
+
+
+@pytest.mark.asyncio
+async def test_add_line_inactive_part_returns_409(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict, part_id: str
+) -> None:
+    archived = await client.delete(f"/api/v1/parts/{part_id}", headers=auth_headers)
+    assert archived.status_code == 204
+
+    response = await post_line(client, auth_headers, draft_order["id"], part_id)
+
+    assert response.status_code == 409
+    assert response.json()["detail"] == "Нельзя добавить неактивную запчасть"
+    assert await get_lines(client, auth_headers, draft_order["id"]) == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "override",
+    [
+        {"quantity": 0},
+        {"quantity": -1},
+        {"quantity": "abc"},
+        {"quantity": None},
+        {"quantity": 1.0005},  # больше трёх знаков после запятой
+        {"part_id": "не-uuid"},
+    ],
+)
+async def test_add_line_invalid_body_returns_422(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    draft_order: dict,
+    part_id: str,
+    override: dict,
+) -> None:
+    body = {"part_id": part_id, "quantity": 1, **override}
+
+    response = await client.post(
+        f"{URL}/{draft_order['id']}/lines", headers=auth_headers, json=body
+    )
+
+    assert response.status_code == 422
+    assert await get_lines(client, auth_headers, draft_order["id"]) == []
+
+
+@pytest.mark.asyncio
+async def test_add_line_without_quantity_returns_422(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict, part_id: str
+) -> None:
+    response = await client.post(
+        f"{URL}/{draft_order['id']}/lines", headers=auth_headers, json={"part_id": part_id}
+    )
+
+    assert response.status_code == 422
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "locked_status",
+    [
+        OrderStatus.confirmed,
+        OrderStatus.in_procurement,
+        OrderStatus.completed,
+        OrderStatus.cancelled,
+    ],
+)
+async def test_line_changes_in_non_draft_order_return_409(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    draft_order: dict,
+    part_id: str,
+    session_factory: async_sessionmaker[AsyncSession],
+    locked_status: OrderStatus,
+) -> None:
+    order_id = draft_order["id"]
+    line = (await post_line(client, auth_headers, order_id, part_id, 3)).json()
+    await set_status(session_factory, order_id, locked_status)
+
+    added = await post_line(client, auth_headers, order_id, part_id)
+    patched = await client.patch(
+        line_url(order_id, line["id"]), headers=auth_headers, json={"quantity": 9}
+    )
+    deleted = await client.delete(line_url(order_id, line["id"]), headers=auth_headers)
+
+    assert (added.status_code, patched.status_code, deleted.status_code) == (409, 409, 409)
+    # Данные не изменились: одна исходная строка с исходным количеством.
+    lines = await get_lines(client, auth_headers, order_id)
+    assert len(lines) == 1
+    assert qty(lines[0]["quantity"]) == Decimal("3")
+
+
+@pytest.mark.asyncio
+async def test_line_changes_require_manager_role(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    viewer_headers: dict[str, str],
+    procurement_headers: dict[str, str],
+    draft_order: dict,
+    part_id: str,
+) -> None:
+    order_id = draft_order["id"]
+    line = (await post_line(client, auth_headers, order_id, part_id, 3)).json()
+
+    for headers in (viewer_headers, procurement_headers):
+        added = await post_line(client, headers, order_id, part_id)
+        patched = await client.patch(
+            line_url(order_id, line["id"]), headers=headers, json={"quantity": 9}
+        )
+        deleted = await client.delete(line_url(order_id, line["id"]), headers=headers)
+        assert (added.status_code, patched.status_code, deleted.status_code) == (403, 403, 403)
+
+    lines = await get_lines(client, auth_headers, order_id)
+    assert len(lines) == 1
+    assert qty(lines[0]["quantity"]) == Decimal("3")
+
+
+@pytest.mark.asyncio
+async def test_line_changes_without_token_return_401(
+    client: AsyncClient, draft_order: dict
+) -> None:
+    order_id, line_id = draft_order["id"], str(uuid.uuid4())
+
+    added = await client.post(
+        f"{URL}/{order_id}/lines", json={"part_id": str(uuid.uuid4()), "quantity": 1}
+    )
+    patched = await client.patch(line_url(order_id, line_id), json={"quantity": 1})
+    deleted = await client.delete(line_url(order_id, line_id))
+
+    assert (added.status_code, patched.status_code, deleted.status_code) == (401, 401, 401)
+
+
+@pytest.mark.asyncio
+async def test_line_changes_unknown_order_return_404(
+    client: AsyncClient, auth_headers: dict[str, str], part_id: str
+) -> None:
+    order_id = str(uuid.uuid4())
+
+    added = await post_line(client, auth_headers, order_id, part_id)
+    patched = await client.patch(
+        line_url(order_id, str(uuid.uuid4())), headers=auth_headers, json={"quantity": 1}
+    )
+    deleted = await client.delete(line_url(order_id, str(uuid.uuid4())), headers=auth_headers)
+
+    for response in (added, patched, deleted):
+        assert response.status_code == 404
+        assert response.json()["detail"] == "Заказ не найден"
+
+
+@pytest.mark.asyncio
+async def test_unknown_line_id_returns_404(
+    client: AsyncClient, auth_headers: dict[str, str], draft_order: dict
+) -> None:
+    url = line_url(draft_order["id"], str(uuid.uuid4()))
+
+    patched = await client.patch(url, headers=auth_headers, json={"quantity": 1})
+    deleted = await client.delete(url, headers=auth_headers)
+
+    for response in (patched, deleted):
+        assert response.status_code == 404
+        assert response.json()["detail"] == "Позиция не найдена"
+
+
+@pytest.mark.asyncio
+async def test_line_of_another_order_returns_404_and_stays_intact(
+    client: AsyncClient,
+    auth_headers: dict[str, str],
+    customer_id: str,
+    draft_order: dict,
+    part_id: str,
+) -> None:
+    other_order = await create_order(client, auth_headers, customer_id)
+    foreign_line = (await post_line(client, auth_headers, other_order["id"], part_id, 2)).json()
+
+    url = line_url(draft_order["id"], foreign_line["id"])
+    patched = await client.patch(url, headers=auth_headers, json={"quantity": 9})
+    deleted = await client.delete(url, headers=auth_headers)
+
+    assert (patched.status_code, deleted.status_code) == (404, 404)
+    lines = await get_lines(client, auth_headers, other_order["id"])
+    assert len(lines) == 1
+    assert qty(lines[0]["quantity"]) == Decimal("2")
+
+
+# Регрессия: новый PATCH /lines/{line_id} не должен перехватывать procurement-bulk.
+
+
+@pytest.mark.asyncio
+async def test_procurement_bulk_route_is_not_shadowed(
+    client: AsyncClient, auth_headers: dict[str, str]
+) -> None:
+    response = await client.patch(
+        f"{URL}/{uuid.uuid4()}/lines/procurement-bulk",
+        headers=auth_headers,
+        json=[{"line_id": str(uuid.uuid4()), "procurement_status": "ordered"}],
+    )
+
+    # Из procurement.py: «Заказ не найден». Если бы маршрут перехватили, пришёл бы 422.
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Заказ не найден"
