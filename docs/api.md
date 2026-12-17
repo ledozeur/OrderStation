@@ -152,7 +152,49 @@ curl -s -X POST "$BASE/orders/<ORDER_ID>/apply-template" \
 curl -s "$BASE/orders/<ORDER_ID>/lines" -H "Authorization: Bearer $TOKEN"
 ```
 
-После этого подтвердите заказ (`POST /orders/<ORDER_ID>/confirm`, см. раздел 2).
+После этого подтвердите заказ:
+
+### Ручные позиции (нетиповой заказ)
+
+Если типового BOM нет, менеджер добавляет позиции сам. Все три метода только для роли
+`manager` и только для заказа в статусе `draft`.
+
+Добавить позицию (`part_id` и `quantity` обязательны, `note` нет):
+
+```bash
+curl -s -X POST "$BASE/orders/<ORDER_ID>/lines" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"part_id": "<PART_ID>", "quantity": 2, "note": "Срочно"}'
+```
+
+Ответ `201`: те же поля, что у `GET /orders/{id}/lines` (`source: "manual"`,
+`procurement_status: "not_ordered"`, `part_sku`, `part_name`). Одну запчасть можно
+добавить второй строкой.
+
+Изменить количество и/или примечание (меняются только переданные поля,
+`"note": null` очищает примечание; работает и для `manual`, и для `template`):
+
+```bash
+curl -s -X PATCH "$BASE/orders/<ORDER_ID>/lines/<LINE_ID>" \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "Content-Type: application/json" \
+  -d '{"quantity": 5, "note": null}'
+```
+
+Удалить позицию (`204`, тела нет):
+
+```bash
+curl -s -X DELETE "$BASE/orders/<ORDER_ID>/lines/<LINE_ID>" \
+  -H "Authorization: Bearer $TOKEN"
+```
+
+Ошибки:
+- `401`: нет токена. `403`: роль не `manager`.
+- `404`: «Заказ не найден», «Позиция не найдена» (в том числе `line_id` другого заказа),
+  «Запчасть не найдена».
+- `409`: заказ не в `draft`, либо запчасть неактивна («Нельзя добавить неактивную запчасть»).
+- `422`: `quantity` не больше нуля или `null`, неверный UUID.
 
 ---
 
