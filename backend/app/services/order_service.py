@@ -16,7 +16,9 @@ from app.models.order import (
     OrderType,
     ProcurementStatus,
 )
-from app.schemas.order import OrderCreate, OrderUpdate
+from app.models.part import Part
+from app.schemas.order import OrderCreate, OrderLineCreate, OrderLineUpdate, OrderUpdate
+from app.schemas.procurement import OrderLineRead
 from app.services import bom_service
 from app.services.reporting_service import overdue_clause
 from app.utils.order_number import generate_order_number
@@ -230,6 +232,106 @@ async def get_order_with_lines(db: AsyncSession, order_id: UUID) -> Order:
         .execution_options(populate_existing=True)
     )
     return result.scalar_one()
+
+
+async def _get_draft_order(db: AsyncSession, order_id: UUID) -> Order:
+    """Заказ для правки позиций: 404, если его нет, 409, если он не в draft."""
+    order = await get_order_or_404(db, order_id)
+    if order.status != OrderStatus.draft:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Менять позиции можно только в заказе в статусе draft, сейчас: {order.status}",
+        )
+    return order
+
+
+async def _get_order_line_or_404(db: AsyncSession, order_id: UUID, line_id: UUID) -> OrderLine:
+    """Позиция именно этого заказа: line_id чужого заказа даёт такой же 404."""
+    line = await db.scalar(
+        select(OrderLine).where(OrderLine.id == line_id, OrderLine.order_id == order_id)
+    )
+    if line is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Позиция не найдена")
+    return line
+
+
+def _line_read(line: OrderLine, part: Part) -> OrderLineRead:
+    """Те же поля, что отдаёт GET /orders/{id}/lines, включая part_sku и part_name."""
+    return OrderLineRead(
+        id=line.id,
+        order_id=line.order_id,
+        part_id=line.part_id,
+        part_sku=part.sku,
+        part_name=part.name,
+        quantity=line.quantity,
+        source=line.source,
+        procurement_status=line.procurement_status,
+        supplier_name=line.supplier_name,
+        ordered_at=line.ordered_at,
+        expected_delivery_date=line.expected_delivery_date,
+        actual_delivery_date=line.actual_delivery_date,
+        note=line.note,
+    )
+
+
+async def add_manual_line(
+    db: AsyncSession, order_id: UUID, payload: OrderLineCreate
+) -> OrderLineRead:
+    """Добавляет ручную позицию (source=manual, procurement_status=not_ordered).
+
+    Одну и ту же запчасть можно добавить второй строкой: уникальности по part_id нет.
+    """
+    await _get_draft_order(db, order_id)
+
+    part = await db.get(Part, payload.part_id)
+    if part is None:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Запчасть не найдена")
+    if not part.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="Нельзя добавить неактивную запчасть",
+        )
+
+    line = OrderLine(
+        order_id=order_id,
+        part_id=part.id,
+        quantity=payload.quantity,
+        source=OrderLineSource.manual,
+        procurement_status=ProcurementStatus.not_ordered,
+        note=payload.note,
+    )
+    db.add(line)
+    await db.flush()
+    await db.refresh(line)
+    return _line_read(line, part)
+
+
+async def update_line(
+    db: AsyncSession, order_id: UUID, line_id: UUID, payload: OrderLineUpdate
+) -> OrderLineRead:
+    """Меняет количество и/или примечание. Работает и для manual, и для template.
+
+    Меняются только переданные поля, `"note": null` очищает примечание.
+    """
+    await _get_draft_order(db, order_id)
+    line = await _get_order_line_or_404(db, order_id, line_id)
+
+    for key, value in payload.model_dump(exclude_unset=True).items():
+        setattr(line, key, value)
+    await db.flush()
+    await db.refresh(line)
+
+    part = await db.get(Part, line.part_id)
+    assert part is not None  # part_id: внешний ключ с RESTRICT, запчасть не могла исчезнуть
+    return _line_read(line, part)
+
+
+async def delete_line(db: AsyncSession, order_id: UUID, line_id: UUID) -> None:
+    """Удаляет позицию (manual или template) из заказа в draft."""
+    await _get_draft_order(db, order_id)
+    line = await _get_order_line_or_404(db, order_id, line_id)
+    await db.delete(line)
+    await db.flush()
 
 
 async def sync_status_from_lines(db: AsyncSession, order_id: UUID) -> Order:
