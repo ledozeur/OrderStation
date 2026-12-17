@@ -142,7 +142,6 @@ async def cancel_order(_: ManagerUser, db: DbSession, order_id: UUID) -> Order:
 @router.post(
     "/{order_id}/apply-template",
     response_model=OrderWithLinesRead,
-    # остальные параметры без изменений
 )
 async def apply_template(
     _: ManagerUser, db: DbSession, order_id: UUID, body: ApplyTemplateRequest
