@@ -92,6 +92,11 @@ async def import_parts_csv(db: AsyncSession, raw_bytes: bytes) -> PartImportResu
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="CSV-файл пуст",
         )
+    if len(lines) - 1 > 1000:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
+            detail="За один раз можно импортировать не более 1000 строк",
+        )
 
     delimiter = ";" if ";" in lines[0] and "," not in lines[0] else ","
     reader = csv.DictReader(io.StringIO("\n".join(lines)), delimiter=delimiter)
