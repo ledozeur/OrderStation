@@ -66,6 +66,42 @@ class ApplyTemplateRequest(BaseModel):
     template_id: UUID = Field(description="ID шаблона BOM, который нужно применить к заказу.")
 
 
+class OrderLineCreate(BaseModel):
+    """Ручная позиция заказа. Источник (`manual`) и статус закупки назначает сервер."""
+
+    part_id: UUID = Field(description="ID запчасти. Запчасть должна существовать и быть активной.")
+    quantity: Decimal = Field(
+        gt=0,
+        max_digits=12,
+        decimal_places=3,
+        description="Количество, строго больше нуля (до трёх знаков после запятой).",
+    )
+    note: str | None = Field(default=None, description="Примечание (необязательно).")
+
+
+class OrderLineUpdate(BaseModel):
+    """Изменение позиции: меняются только переданные поля."""
+
+    quantity: Decimal | None = Field(
+        default=None,
+        gt=0,
+        max_digits=12,
+        decimal_places=3,
+        description="Новое количество, строго больше нуля. Явный `null` недопустим.",
+    )
+    note: str | None = Field(
+        default=None, description="Новое примечание. Явный `null` очищает примечание."
+    )
+
+    @field_validator("quantity")
+    @classmethod
+    def quantity_must_not_be_null(cls, value: Decimal | None) -> Decimal | None:
+        # Поле можно не передавать вовсе, но явный null недопустим: в БД оно обязательное.
+        if value is None:
+            raise ValueError("quantity не может быть null")
+        return value
+
+
 class OrderLineRead(BaseModel):
     """Строка заказа."""
 

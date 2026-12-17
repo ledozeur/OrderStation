@@ -10,10 +10,13 @@ from app.models.order import Order, OrderStatus
 from app.schemas.order import (
     ApplyTemplateRequest,
     OrderCreate,
+    OrderLineCreate,
+    OrderLineUpdate,
     OrderRead,
     OrderUpdate,
     OrderWithLinesRead,
 )
+from app.schemas.procurement import OrderLineRead
 from app.services import order_service
 
 router = APIRouter(prefix="/orders", tags=["orders"])
@@ -150,3 +153,57 @@ async def apply_template(
     # В async-сессии связь lines не подгружается сама: без этого будет MissingGreenlet.
     await db.refresh(order, ["lines"])
     return order
+
+
+@router.post(
+    "/{order_id}/lines",
+    response_model=OrderLineRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Добавить ручную позицию в заказ (только draft)",
+    description=(
+        "Для нетиповых заказов без BOM. Создаёт позицию с `source=manual` и "
+        "`procurement_status=not_ordered`. Одну и ту же запчасть можно добавить "
+        "второй строкой. Ответ в том же формате, что у `GET /orders/{id}/lines`."
+    ),
+    responses={
+        404: {"description": "Заказ или запчасть не найдены"},
+        409: {"description": "Заказ не в статусе draft или запчасть неактивна"},
+    },
+)
+async def add_order_line(
+    _: ManagerUser, db: DbSession, order_id: UUID, body: OrderLineCreate
+) -> OrderLineRead:
+    return await order_service.add_manual_line(db, order_id, body)
+
+
+@router.patch(
+    "/{order_id}/lines/{line_id:uuid}",
+    response_model=OrderLineRead,
+    summary="Изменить позицию заказа (только draft)",
+    description=(
+        "Меняет количество и/или примечание, только переданные поля. "
+        '`"note": null` очищает примечание. Разрешено и для `source=manual`, '
+        "и для `source=template`."
+    ),
+    responses={
+        404: {"description": "Заказ или позиция не найдены"},
+        409: {"description": "Заказ не в статусе draft"},
+    },
+)
+async def update_order_line(
+    _: ManagerUser, db: DbSession, order_id: UUID, line_id: UUID, body: OrderLineUpdate
+) -> OrderLineRead:
+    return await order_service.update_line(db, order_id, line_id, body)
+
+
+@router.delete(
+    "/{order_id}/lines/{line_id:uuid}",
+    status_code=status.HTTP_204_NO_CONTENT,
+    summary="Удалить позицию заказа (только draft)",
+    responses={
+        404: {"description": "Заказ или позиция не найдены"},
+        409: {"description": "Заказ не в статусе draft"},
+    },
+)
+async def delete_order_line(_: ManagerUser, db: DbSession, order_id: UUID, line_id: UUID) -> None:
+    await order_service.delete_line(db, order_id, line_id)

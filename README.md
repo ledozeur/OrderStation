@@ -15,7 +15,8 @@ Backend (REST API) для учёта заказов БПЛА: заказчики
 - Типовые спецификации (BOM): позиции, предпросмотр потребности на N изделий
 - Заказы с номером `ORD-YYYY-NNNNN`: черновик → подтверждение → закупка → завершение, отмена
 - `apply-template`: автозаполнение позиций заказа из BOM
-- Закупка по позициям: матрица статусов `not_ordered → ordered → in_transit → received`, массовое обновление до 50 позиций
+- Ручные позиции для нетиповых заказов: добавление, правка количества и примечания, удаление (только в `draft`)
+- Закупка по позициям: матрица статусов `not_ordered → ordered → in_transit → received`, массовое обновление до  50 позиций
 - Авто-статусы заказа: первая позиция в `ordered` переводит заказ в `in_procurement`, все позиции `received`/`cancelled` переводят в `completed`
 - Отчёты: просроченные заказы и ближайшие сроки, сводка закупки по заказу
 - JWT-авторизация, роли `manager` / `procurement` / `viewer`
@@ -143,7 +144,7 @@ python scripts/demo_walkthrough.py --base-url http://127.0.0.1:8000
 | parts | `GET/POST /parts`, `POST /parts/import`, `GET/PATCH/DELETE /parts/{id}` |
 | bom-templates | `GET/POST /bom-templates`, `GET/PATCH/DELETE /bom-templates/{id}`, `POST /{id}/items`, `PATCH/DELETE /{id}/items/{item_id}`, `GET /{id}/preview` |
 | orders | `GET/POST /orders`, `GET/PATCH /orders/{id}`, `POST /{id}/confirm`, `POST /{id}/cancel`, `POST /{id}/apply-template` |
-| order lines | `GET /orders/{id}/lines`, `PATCH /orders/{id}/lines/{line_id}/procurement`, `PATCH /orders/{id}/lines/procurement-bulk` |
+| order lines | `GET /orders/{id}/lines`, `POST /orders/{id}/lines`, `PATCH/DELETE /orders/{id}/lines/{line_id}`, `PATCH /orders/{id}/lines/{line_id}/procurement`, `PATCH /orders/{id}/lines/procurement-bulk` |
 | reports | `GET /reports/deadlines`, `GET /reports/orders/{id}/procurement-summary` |
 
 Служебный `GET /health` отдаёт `{"status": "ok"}`.
@@ -164,7 +165,6 @@ draft ──confirm──▶ confirmed ──первая позиция ordered
 
 ## Ограничения MVP
 
-- Нет API для добавления, правки и удаления ручных позиций заказа (`source=manual`). Позиции появляются через `apply-template`.
 - Удаление заказчика, у которого есть заказы, не обработано отдельно.
 - UI, интеграция с 1С, мобильные клиенты, полноценный audit trail вне scope (см. [docs/TZ.md](docs/TZ.md), раздел 10).
 
