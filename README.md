@@ -43,6 +43,16 @@ uvicorn app.main:app --reload
 
 Откройте `/docs` → **Authorize** → username = `admin@example.com`, password = `admin` (поле username принимает email).
 
+Интерфейс лежит в `frontend`. В отдельном окне, пока API уже запущен:
+
+```powershell
+cd frontend
+npm install
+npm run dev
+```
+
+Откройте [http://127.0.0.1:5173](http://127.0.0.1:5173). Чтобы открывать его с того же сервера, без второго процесса: `npm run build`, затем [http://127.0.0.1:8000](http://127.0.0.1:8000). Короткая страница сценария по-прежнему на `/present`.
+
 ### PostgreSQL (Docker)
 
 Из **корня** репозитория поднимите базу:
