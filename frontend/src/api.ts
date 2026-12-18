@@ -1,4 +1,11 @@
-export class ApiError extends Error {}
+export class ApiError extends Error {
+  status: number;
+
+  constructor(message: string, status = 0) {
+    super(message);
+    this.status = status;
+  }
+}
 
 function messageOf(data: unknown): string {
   if (!data || typeof data !== "object" || !("detail" in data)) return "Ошибка запроса";
@@ -28,8 +35,17 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   }
   if (response.status === 204) return undefined as T;
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new ApiError(messageOf(data));
+  if (!response.ok) throw new ApiError(messageOf(data), response.status);
   return data as T;
+}
+
+export async function apiOrNull<T>(path: string): Promise<T | null> {
+  try {
+    return await api<T>(path);
+  } catch (reason) {
+    if (reason instanceof ApiError && reason.status === 404) return null;
+    throw reason;
+  }
 }
 
 export async function login(email: string, password: string): Promise<void> {

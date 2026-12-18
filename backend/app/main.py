@@ -51,6 +51,8 @@ async def present() -> FileResponse:
 
 @app.get("/{full_path:path}", include_in_schema=False)
 async def frontend(full_path: str) -> FileResponse:
+    if full_path == "api" or full_path.startswith("api/"):
+        raise HTTPException(status_code=404, detail="Not Found")
     index = FRONTEND_DIST / "index.html"
     if not index.is_file():
         raise HTTPException(
