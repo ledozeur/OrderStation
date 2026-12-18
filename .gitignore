@@ -17,6 +17,9 @@ htmlcov/
 *.db
 backend/*.db
 
+# Frontend
+frontend/node_modules/
+
 # IDE
 .idea/
 .vscode/
