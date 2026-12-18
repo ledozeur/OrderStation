@@ -59,6 +59,8 @@ export type OrderStatus =
   | "completed"
   | "cancelled";
 
+export type DeadlineState = "none" | "ok" | "today" | "overdue";
+
 export type Order = {
   id: string;
   number: string;
@@ -69,6 +71,59 @@ export type Order = {
   deadline_date: string | null;
   description: string | null;
   confirmed_at: string | null;
+  ship_city?: string | null;
+  ship_address?: string | null;
+  ship_note?: string | null;
+  carrier_id?: string | null;
+  deadline_state?: DeadlineState;
+  days_left?: number | null;
+  carrier?: {
+    id: string;
+    name: string;
+    today_hours?: string | null;
+    closed_today?: boolean;
+  } | null;
+};
+
+export type OrderComment = {
+  id: string;
+  order_id: string;
+  author_id: string;
+  author_name?: string | null;
+  text: string;
+  created_at: string;
+};
+
+export type CarrierHour = {
+  weekday: number;
+  opens_at: string | null;
+  closes_at: string | null;
+  is_closed: boolean;
+};
+
+export type Carrier = {
+  id: string;
+  name: string;
+  phone: string | null;
+  is_active: boolean;
+  hours?: CarrierHour[];
+};
+
+export type UnorderedRow = {
+  order_id: string;
+  order_number: string;
+  customer_name?: string;
+  not_ordered_count: number;
+  skus: string[];
+};
+
+export type PartDeliveryRow = {
+  order_id: string;
+  order_number: string;
+  part_sku: string;
+  part_name: string;
+  expected_delivery_date: string;
+  procurement_status: ProcurementStatus;
 };
 
 export type ProcurementStatus =

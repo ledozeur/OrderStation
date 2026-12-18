@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, ApiError } from "../api";
+import { useSearchParams } from "react-router-dom";
+import { api, ApiError, apiOrNull } from "../api";
 import { useAuth } from "../auth";
-import { isOverdue, LINE_STATUS, NEXT_STATUS, ORDER_STATUS, qty, todayPlus } from "../labels";
-import type { Customer, Order, OrderLine, OrderStatus, Part, ProcurementSummary, BomTemplate } from "../types";
+import { deadlineText, isDatePast, LINE_STATUS, NEXT_STATUS, ORDER_STATUS, qty, todayPlus, todayWindow } from "../labels";
+import type { BomTemplate, Carrier, Customer, Order, OrderComment, OrderLine, OrderStatus, Part, ProcurementSummary } from "../types";
 
 const COLUMNS: OrderStatus[] = ["draft", "confirmed", "in_procurement", "completed", "cancelled"];
 
@@ -20,8 +21,12 @@ export function OrdersPage() {
   const [selected, setSelected] = useState<Order | null>(null);
   const [lines, setLines] = useState<OrderLine[]>([]);
   const [summary, setSummary] = useState<ProcurementSummary | null>(null);
+  const [carriers, setCarriers] = useState<Carrier[] | null>(null);
+  const [unordered, setUnordered] = useState<Record<string, number>>({});
   const [error, setError] = useState("");
   const selectedId = useRef<string | null>(null);
+  const openedFromQuery = useRef<string | null>(null);
+  const [params] = useSearchParams();
 
   const load = useCallback(async () => {
     const params = new URLSearchParams({ limit: "100" });
@@ -38,11 +43,23 @@ export function OrdersPage() {
     setCustomers(nextCustomers);
     setParts(nextParts);
     setTemplates(nextTemplates);
+    const nextCarriers = await apiOrNull<Carrier[]>("/carriers");
+    setCarriers(Array.isArray(nextCarriers) ? nextCarriers : null);
+    setUnordered(await unorderedCounts());
   }, [status, customerId, overdue]);
 
   useEffect(() => {
     void load().catch((reason: unknown) => setError(reason instanceof ApiError ? reason.message : "Не загрузилось"));
   }, [load]);
+
+  useEffect(() => {
+    const id = params.get("id");
+    if (!id || openedFromQuery.current === id) return;
+    const order = orders.find((item) => item.id === id);
+    if (!order) return;
+    openedFromQuery.current = id;
+    void open(order).catch((reason: unknown) => setError(reason instanceof ApiError ? reason.message : "Не открылся"));
+  }, [params, orders]);
 
   async function open(order: Order) {
     selectedId.current = order.id;
@@ -135,8 +152,9 @@ export function OrdersPage() {
                 >
                   <b>{order.number}</b>
                   <span>{nameOf(order.customer_id)}</span>
-                  <small className={isOverdue(order.deadline_date, order.status) ? "late" : ""}>
-                    {order.deadline_date || "без срока"}
+                  <small className={deadlineText(order).startsWith("просрочен") ? "late" : ""}>
+                    {deadlineText(order)}
+                    {unordered[order.id] ? ` · не заказано ${unordered[order.id]}` : ""}
                   </small>
                 </button>
               ))}
@@ -149,6 +167,14 @@ export function OrdersPage() {
               <h2>{selected.number}</h2>
               <p>{nameOf(selected.customer_id)} · {selected.order_type === "standard" ? "типовой" : "нетиповой"}</p>
               <p className="muted">{selected.description || "Без описания"}</p>
+              <p className={deadlineText(selected).startsWith("просрочен") ? "late" : ""}>{deadlineText(selected)}</p>
+              {buying && lines.some((line) => line.procurement_status === "not_ordered") ? (
+                <div className="banner">
+                  <strong>Есть незаказанные позиции</strong>
+                  {lines.filter((line) => line.procurement_status === "not_ordered").map((line) => line.part_sku || line.part_name).filter(Boolean).join(", ")}
+                </div>
+              ) : null}
+              <AddressBlock order={selected} />
               <div className="meter"><span style={{ width: `${summary?.percent_received ?? 0}%` }} /></div>
               <p className="muted">Получено {summary?.percent_received ?? 0}%</p>
               {draft && manager && selected ? (
@@ -158,6 +184,7 @@ export function OrdersPage() {
                   customers={customers}
                   parts={parts}
                   templates={templates}
+                  carriers={carriers}
                   onApply={(templateId) => run(() => api(`/orders/${selected.id}/apply-template`, { method: "POST", body: JSON.stringify({ template_id: templateId }) }))}
                   onAdd={(partId, quantity, note) => run(async () => {
                     await api(`/orders/${selected.id}/lines`, {
@@ -198,6 +225,7 @@ export function OrdersPage() {
                           <b>{line.part_sku}</b>
                           <div className="muted">{line.part_name}</div>
                           <div className="muted">{line.source === "manual" ? "вручную" : "из шаблона"}</div>
+                          <DeliveryHint line={line} />
                         </td>
                         <td>
                           {draft && manager ? (
@@ -246,6 +274,7 @@ export function OrdersPage() {
                   })}
                 </tbody>
               </table>
+              <Comments orderId={selected.id} canWrite={buyer} />
             </>
           )}
         </aside>
@@ -255,20 +284,26 @@ export function OrdersPage() {
 }
 
 function DraftEditor({
-  order, customers, parts, templates, onApply, onAdd, onSave, onConfirm,
+  order, customers, parts, templates, carriers, onApply, onAdd, onSave, onConfirm,
 }: {
   order: Order;
   customers: Customer[];
   parts: Part[];
   templates: BomTemplate[];
+  carriers: Carrier[] | null;
   onApply: (templateId: string) => Promise<void>;
   onAdd: (partId: string, quantity: number, note: string) => Promise<void>;
-  onSave: (body: { customer_id: string; description: string; deadline_date: string | null }) => Promise<void>;
+  onSave: (body: Record<string, unknown>) => Promise<void>;
   onConfirm: () => Promise<void>;
 }) {
+  const addressReady = "ship_city" in order;
   const [customerId, setCustomerId] = useState(order.customer_id);
   const [description, setDescription] = useState(order.description || "");
   const [deadline, setDeadline] = useState(order.deadline_date || "");
+  const [city, setCity] = useState(order.ship_city || "");
+  const [address, setAddress] = useState(order.ship_address || "");
+  const [shipNote, setShipNote] = useState(order.ship_note || "");
+  const [carrierId, setCarrierId] = useState(order.carrier_id || "");
   const [templateId, setTemplateId] = useState(templates.find((item) => item.name.includes("Разведчик"))?.id || templates[0]?.id || "");
   const [partId, setPartId] = useState(parts[0]?.id || "");
   const [quantity, setQuantity] = useState("1");
@@ -281,9 +316,32 @@ function DraftEditor({
       </select>
       <input value={description} onChange={(event) => setDescription(event.target.value)} placeholder="Описание" />
       <input type="date" value={deadline} onChange={(event) => setDeadline(event.target.value)} />
+      <input value={city} onChange={(event) => setCity(event.target.value)} placeholder="Город отправки" />
+      <input value={address} onChange={(event) => setAddress(event.target.value)} placeholder="Улица и дом" />
+      <input value={shipNote} onChange={(event) => setShipNote(event.target.value)} placeholder="Комментарий курьеру" />
+      {carriers ? (
+        <select value={carrierId} onChange={(event) => setCarrierId(event.target.value)}>
+          <option value="">Перевозчик не выбран</option>
+          {carriers.filter((item) => item.is_active).map((item) => (
+            <option key={item.id} value={item.id}>{item.name} · {todayWindow(item.hours)}</option>
+          ))}
+        </select>
+      ) : <p className="muted">Перевозчика можно будет выбрать, когда появится справочник.</p>}
       <div className="toolbar">
-        <button className="secondary" onClick={() => void onSave({ customer_id: customerId, description, deadline_date: deadline || null })}>Сохранить</button>
+        <button className="secondary" onClick={() => void onSave({
+          customer_id: customerId,
+          description,
+          deadline_date: deadline || null,
+          ...(addressReady ? {
+            ship_city: city || null,
+            ship_address: address || null,
+            ship_note: shipNote || null,
+            carrier_id: carrierId || null,
+          } : {}),
+        })}
+        >Сохранить</button>
         <button className="secondary" onClick={() => void onSave({ customer_id: customerId, description, deadline_date: null })}>Убрать срок</button>
+        {!addressReady ? <span className="muted">Адрес и перевозчик на экране есть, сервер их сохранит после своих задач.</span> : null}
       </div>
       <div className="toolbar">
         <select value={templateId} onChange={(event) => setTemplateId(event.target.value)}>
@@ -313,6 +371,109 @@ function LineEdit({ line, onSave, onDelete }: { line: OrderLine; onSave: (quanti
       <input value={note} onChange={(event) => setNote(event.target.value)} placeholder="Примечание" />
       <button className="secondary" onClick={() => void onSave(Number(quantity), note || null)}>Сохранить</button>
       <button className="danger" onClick={() => void onDelete()}>Удалить</button>
+    </div>
+  );
+}
+
+async function unorderedCounts(): Promise<Record<string, number>> {
+  const remote = await apiOrNull<Record<string, unknown>[]>("/reports/unordered");
+  if (Array.isArray(remote)) {
+    const counts: Record<string, number> = {};
+    for (const row of remote) {
+      const id = String(row.order_id || row.id || "");
+      const count = typeof row.not_ordered_count === "number"
+        ? row.not_ordered_count
+        : typeof row.count === "number"
+          ? row.count
+          : Array.isArray(row.skus) ? row.skus.length : 0;
+      if (id) counts[id] = count;
+    }
+    return counts;
+  }
+  const [confirmed, buying] = await Promise.all([
+    api<Order[]>("/orders?status=confirmed&limit=100"),
+    api<Order[]>("/orders?status=in_procurement&limit=100"),
+  ]);
+  const counts: Record<string, number> = {};
+  await Promise.all([...confirmed, ...buying].map(async (order) => {
+    const orderLines = await api<OrderLine[]>(`/orders/${order.id}/lines`);
+    const count = orderLines.filter((line) => line.procurement_status === "not_ordered").length;
+    if (count > 0) counts[order.id] = count;
+  }));
+  return counts;
+}
+
+function AddressBlock({ order }: { order: Order }) {
+  if (order.status === "draft") return null;
+  const place = [order.ship_city, order.ship_address].filter(Boolean).join(", ");
+  if (!place && !order.ship_note && !order.carrier) return null;
+  return (
+    <div>
+      {place ? <p>{place}</p> : null}
+      {order.ship_note ? <p className="muted">{order.ship_note}</p> : null}
+      {order.carrier ? (
+        <p>{order.carrier.name} · {order.carrier.closed_today ? "сегодня выходной" : order.carrier.today_hours || "часы не заданы"}</p>
+      ) : null}
+    </div>
+  );
+}
+
+function DeliveryHint({ line }: { line: OrderLine }) {
+  const waiting = line.procurement_status === "ordered" || line.procurement_status === "in_transit";
+  if (waiting && !line.expected_delivery_date) return <div className="late">нет даты поставки</div>;
+  if (!line.expected_delivery_date) return null;
+  const late = waiting && isDatePast(line.expected_delivery_date);
+  return <div className={late ? "late" : "muted"}>поставка {line.expected_delivery_date}</div>;
+}
+
+function Comments({ orderId, canWrite }: { orderId: string; canWrite: boolean }) {
+  const [items, setItems] = useState<OrderComment[] | null>(null);
+  const [missing, setMissing] = useState(false);
+  const [text, setText] = useState("");
+  const [localError, setLocalError] = useState("");
+
+  const loadComments = useCallback(async () => {
+    const rows = await apiOrNull<OrderComment[]>(`/orders/${orderId}/comments`);
+    const list = Array.isArray(rows) ? rows : null;
+    setMissing(list === null);
+    setItems(list);
+  }, [orderId]);
+
+  useEffect(() => {
+    void loadComments().catch((reason: unknown) => {
+      setLocalError(reason instanceof ApiError ? reason.message : "Комментарии не загрузились");
+    });
+  }, [loadComments]);
+
+  return (
+    <div>
+      <h2>Комментарии</h2>
+      {missing ? <p className="muted">Список и поле уже на месте. Сохранение включится, когда появится маршрут комментариев.</p> : null}
+      {items?.length === 0 ? <p className="muted">Пока пусто.</p> : null}
+      {items?.map((item) => (
+        <div key={item.id} className="comment">
+          <b>{item.author_name || "Сотрудник"}</b>
+          <span>{item.text}</span>
+          <span className="muted">{new Date(item.created_at).toLocaleString("ru-RU")}</span>
+        </div>
+      ))}
+      {canWrite && !missing ? (
+        <div className="stack">
+          <textarea value={text} onChange={(event) => setText(event.target.value)} placeholder="Комментарий к заказу" />
+          <button onClick={() => void (async () => {
+            setLocalError("");
+            try {
+              await api(`/orders/${orderId}/comments`, { method: "POST", body: JSON.stringify({ text }) });
+              setText("");
+              await loadComments();
+            } catch (reason) {
+              setLocalError(reason instanceof ApiError ? reason.message : "Не отправилось");
+            }
+          })()}
+          >Добавить</button>
+        </div>
+      ) : null}
+      {localError ? <p className="error">{localError}</p> : null}
     </div>
   );
 }

@@ -2,7 +2,7 @@
 
 Backend (REST API) для учёта заказов БПЛА: заказчики → заказ → список запчастей (типовой BOM или вручную) → статусы закупки → контроль сроков.
 
-Работа с системой на этапе MVP идёт через **Swagger**: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs) после запуска сервера. Отдельного frontend нет.
+Интерфейс: [http://127.0.0.1:5173](http://127.0.0.1:5173). Swagger: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs).
 
 **Стек:** Python 3.12+, FastAPI, SQLAlchemy 2 (async), Alembic, Pydantic v2, PostgreSQL или SQLite, pytest, ruff, GitHub Actions.
 
@@ -43,7 +43,9 @@ uvicorn app.main:app --reload
 
 Откройте `/docs` → **Authorize** → username = `admin@example.com`, password = `admin` (поле username принимает email).
 
-Интерфейс лежит в `frontend`. В отдельном окне, пока API уже запущен:
+### Как запускать Frontend
+
+Нужен Node.js. API из шага выше уже должен работать. В **другом** окне, из корня репозитория:
 
 ```powershell
 cd frontend
@@ -51,7 +53,19 @@ npm install
 npm run dev
 ```
 
-Откройте [http://127.0.0.1:5173](http://127.0.0.1:5173). Чтобы открывать его с того же сервера, без второго процесса: `npm run build`, затем [http://127.0.0.1:8000](http://127.0.0.1:8000). Короткая страница сценария по-прежнему на `/present`.
+`npm install` выполняется один раз (и ещё раз, если появились новые пакеты). Откройте [http://127.0.0.1:5173](http://127.0.0.1:5173). Страница сама ходит в API на `http://127.0.0.1:8000`. На экране входа две кнопки: «Менеджер» (`admin@example.com` / `admin`) и «Закупка» (`procurement@example.com` / `procurement`).
+
+Чтобы открывать интерфейс с того же сервера, без второго процесса:
+
+```powershell
+cd frontend
+npm install
+npm run build
+```
+
+Перезапустите API, если он уже был запущен, и откройте [http://127.0.0.1:8000](http://127.0.0.1:8000). Короткая страница сценария по-прежнему на [/present](http://127.0.0.1:8000/present).
+
+`frontend/node_modules` и `frontend/dist` в git не входят. На другом компьютере после копирования или `git clone` снова выполните `npm install`. Для открытия через API ещё раз выполните `npm run build`.
 
 ### PostgreSQL (Docker)
 
