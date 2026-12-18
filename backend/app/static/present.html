@@ -1,0 +1,794 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>OrderStation</title>
+  <style>
+    :root {
+      --bg: #eef2f4;
+      --ink: #15202b;
+      --muted: #5c6b76;
+      --line: #d5dee4;
+      --card: #fff;
+      --accent: #0f6e6e;
+      --accent-ink: #fff;
+      --danger: #9d3418;
+      --shadow: 0 10px 30px rgba(21, 32, 43, 0.08);
+    }
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: "Segoe UI", sans-serif; color: var(--ink); background: var(--bg); }
+    header { display: flex; justify-content: space-between; gap: 24px; align-items: center; padding: 18px 28px; background: #10242c; color: #fff; }
+    header h1 { margin: 0; font-size: 28px; font-weight: 650; letter-spacing: -0.03em; }
+    header p { margin: 4px 0 0; color: #b7c7ce; font-size: 15px; }
+    .who, .row, .tabs { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    button, select, input, textarea { font: inherit; color: inherit; }
+    button { border: 0; border-radius: 8px; padding: 10px 14px; background: var(--accent); color: var(--accent-ink); cursor: pointer; }
+    button.ghost { background: transparent; color: #d5e4e8; border: 1px solid #3d5c66; }
+    button.secondary { background: #e7eef0; color: var(--ink); }
+    button.danger { background: #f8e4dc; color: var(--danger); }
+    button.on { outline: 2px solid #9fd4d4; }
+    button:disabled { opacity: 0.45; cursor: default; }
+    main { padding: 20px 28px 48px; }
+    .login { max-width: 720px; margin: 48px auto; background: var(--card); border-radius: 16px; box-shadow: var(--shadow); padding: 32px; }
+    .login h2 { margin: 0 0 8px; font-size: 32px; }
+    .roles { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 20px; }
+    .roles button { text-align: left; padding: 18px; background: #f4f8f8; color: var(--ink); border: 1px solid var(--line); }
+    .roles button strong { display: block; font-size: 18px; margin-bottom: 4px; }
+    .tabs { margin-bottom: 16px; }
+    .tabs button { background: #e7eef0; color: var(--ink); }
+    .tabs button.on { background: var(--accent); color: #fff; }
+    .panel, .side, .detail { background: var(--card); border-radius: 14px; padding: 16px; box-shadow: var(--shadow); }
+    .layout { display: grid; grid-template-columns: 1fr 420px; gap: 16px; align-items: start; }
+    .board { display: grid; grid-template-columns: repeat(5, minmax(140px, 1fr)); gap: 10px; }
+    .col { background: #e4ebed; border-radius: 12px; padding: 10px; min-height: 180px; }
+    .col h3 { margin: 4px 6px 10px; font-size: 14px; color: var(--muted); }
+    .card { display: block; width: 100%; text-align: left; background: var(--card); color: var(--ink); border-radius: 10px; padding: 12px; margin-bottom: 8px; }
+    .card.on { outline: 2px solid var(--accent); }
+    .muted { color: var(--muted); font-size: 13px; }
+    .overdue { color: var(--danger); font-weight: 650; }
+    select, input, textarea { border: 1px solid var(--line); border-radius: 8px; padding: 9px 10px; background: #fff; min-width: 0; }
+    textarea { width: 100%; min-height: 64px; }
+    select { flex: 1; }
+    table { width: 100%; border-collapse: collapse; font-size: 14px; }
+    th, td { text-align: left; padding: 8px 4px; border-bottom: 1px solid var(--line); vertical-align: top; }
+    th { color: var(--muted); font-size: 12px; }
+    .bar { height: 8px; background: #e4ebed; border-radius: 99px; overflow: hidden; margin: 8px 0 14px; }
+    .bar span { display: block; height: 100%; background: var(--accent); }
+    .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%); background: #10242c; color: #fff; padding: 12px 16px; border-radius: 10px; max-width: min(720px, calc(100% - 32px)); }
+    .hidden { display: none !important; }
+    h2 { margin: 0 0 10px; font-size: 18px; }
+    label.chk { display: flex; gap: 6px; align-items: center; }
+    @media (max-width: 1100px) {
+      .layout, .board, .roles { grid-template-columns: 1fr; }
+      header { align-items: flex-start; flex-direction: column; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div>
+      <h1>OrderStation</h1>
+      <p id="tagline">Учёт заказов БПЛА</p>
+    </div>
+    <div class="who" id="session"></div>
+  </header>
+  <main id="app"></main>
+  <div id="toast" class="toast hidden"></div>
+  <script>
+    const API = "/api/v1";
+    const STATUSES = [
+      ["draft", "Черновик"],
+      ["confirmed", "Подтверждён"],
+      ["in_procurement", "В закупке"],
+      ["completed", "Завершён"],
+      ["cancelled", "Отменён"],
+    ];
+    const LINE = {
+      not_ordered: "Не заказано",
+      ordered: "Заказано",
+      in_transit: "В пути",
+      received: "Получено",
+      cancelled: "Отменено",
+    };
+    const NEXT = { not_ordered: "ordered", ordered: "in_transit", in_transit: "received" };
+    const ACCOUNTS = {
+      manager: ["admin@example.com", "admin", "Менеджер"],
+      procurement: ["procurement@example.com", "procurement", "Закупка"],
+    };
+    const TABS = [
+      ["orders", "Заказы"],
+      ["customers", "Заказчики"],
+      ["parts", "Запчасти"],
+      ["bom", "Шаблоны"],
+      ["reports", "Сроки"],
+    ];
+
+    const state = {
+      token: sessionStorage.getItem("os-token") || "",
+      role: sessionStorage.getItem("os-role") || "",
+      tab: "orders",
+      me: null,
+      orders: [],
+      customers: [],
+      parts: [],
+      templates: [],
+      deadlines: [],
+      selected: null,
+      order: null,
+      lines: [],
+      summary: null,
+      filterStatus: "",
+      filterCustomer: "",
+      filterOverdue: false,
+      templateId: "",
+      partId: "",
+      customerHits: null,
+      partHits: null,
+      bomHits: null,
+      preview: [],
+      pickedCustomer: null,
+      pickedPart: null,
+      pickedBom: null,
+    };
+
+    const app = document.querySelector("#app");
+    const session = document.querySelector("#session");
+    const toast = document.querySelector("#toast");
+
+    function esc(value) {
+      return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+        "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;",
+      }[ch]));
+    }
+    function say(text) {
+      toast.textContent = text;
+      toast.classList.remove("hidden");
+      clearTimeout(say.timer);
+      say.timer = setTimeout(() => toast.classList.add("hidden"), 4500);
+    }
+    function detailOf(data) {
+      if (!data) return "Ошибка запроса";
+      if (typeof data.detail === "string") return data.detail;
+      if (Array.isArray(data.detail)) return data.detail.map((item) => item.msg || JSON.stringify(item)).join("; ");
+      return "Ошибка запроса";
+    }
+    function json(method, body) {
+      return { method, headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) };
+    }
+    async function api(path, options = {}) {
+      const headers = options.headers ? { ...options.headers } : {};
+      if (state.token) headers.Authorization = "Bearer " + state.token;
+      const response = await fetch(API + path, { ...options, headers });
+      if (response.status === 401) {
+        logout();
+        throw new Error("Сессия закончилась, войдите снова");
+      }
+      if (response.status === 204) return null;
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(detailOf(data));
+      return data;
+    }
+    function manager() { return state.role === "manager"; }
+    function buyer() { return state.role === "manager" || state.role === "procurement"; }
+    function customerName(id) {
+      return state.customers.find((item) => item.id === id)?.name || "Заказчик";
+    }
+    function qty(value) {
+      const number = Number(value);
+      return Number.isFinite(number) ? String(number) : String(value ?? "");
+    }
+    function isOverdue(order) {
+      if (!order.deadline_date) return false;
+      if (order.status === "completed" || order.status === "cancelled") return false;
+      const today = new Date();
+      today.setHours(0, 0, 0, 0);
+      return new Date(order.deadline_date + "T00:00:00") < today;
+    }
+    function options(items, label, selected) {
+      return items.map((item) =>
+        '<option value="' + item.id + '"' + (item.id === selected ? " selected" : "") + ">" + esc(label(item)) + "</option>"
+      ).join("");
+    }
+    function logout() {
+      state.token = "";
+      state.role = "";
+      state.me = null;
+      sessionStorage.removeItem("os-token");
+      sessionStorage.removeItem("os-role");
+      render();
+    }
+    async function login(role) {
+      const [email, password] = ACCOUNTS[role];
+      const body = new URLSearchParams({ username: email, password });
+      const response = await fetch(API + "/auth/login", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body,
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(detailOf(data));
+      state.token = data.access_token;
+      state.role = role;
+      sessionStorage.setItem("os-token", state.token);
+      sessionStorage.setItem("os-role", role);
+      await refresh();
+    }
+    function orderQuery() {
+      const params = new URLSearchParams({ limit: "100" });
+      if (state.filterStatus) params.set("status", state.filterStatus);
+      if (state.filterCustomer) params.set("customer_id", state.filterCustomer);
+      if (state.filterOverdue) params.set("overdue", "true");
+      return "/orders?" + params.toString();
+    }
+    async function refresh() {
+      const [orders, customers, parts, templates, deadlines, me] = await Promise.all([
+        api(orderQuery()),
+        api("/customers?limit=100&sort=name"),
+        api("/parts?limit=200"),
+        api("/bom-templates"),
+        api("/reports/deadlines"),
+        api("/auth/me"),
+      ]);
+      state.orders = orders;
+      state.customers = customers;
+      state.parts = parts;
+      state.templates = templates;
+      state.deadlines = deadlines;
+      state.me = me;
+      if (state.selected && !orders.some((order) => order.id === state.selected)) state.selected = null;
+      if (state.selected) await openOrder(state.selected, false, false);
+      render();
+    }
+    async function openOrder(id, draw = true, switchTab = true) {
+      state.selected = id;
+      if (switchTab) state.tab = "orders";
+      const [order, lines, summary] = await Promise.all([
+        api("/orders/" + id),
+        api("/orders/" + id + "/lines"),
+        api("/reports/orders/" + id + "/procurement-summary"),
+      ]);
+      state.order = order;
+      state.lines = lines;
+      state.summary = summary;
+      if (draw) render();
+    }
+
+    function renderSession() {
+      if (!state.token) { session.innerHTML = ""; return; }
+      const who = state.me ? esc(state.me.full_name || state.me.email) + " · " + esc(state.me.role) : "";
+      session.innerHTML =
+        "<span>" + who + "</span>" +
+        '<button class="ghost" id="swap">' + (manager() ? "Войти как закупка" : "Войти как менеджер") + "</button>" +
+        '<button class="ghost" id="out">Выйти</button>';
+      document.querySelector("#swap").onclick = () => run(() => login(manager() ? "procurement" : "manager"));
+      document.querySelector("#out").onclick = logout;
+    }
+    function renderLogin() {
+      app.innerHTML =
+        '<section class="login"><h2>OrderStation</h2>' +
+        '<p class="muted">Демо-вход. Менеджер ведёт справочники и заказы, закупка меняет статусы позиций.</p>' +
+        '<div class="roles">' +
+          '<button id="as-manager"><strong>Менеджер</strong><span>admin@example.com / admin</span></button>' +
+          '<button id="as-procurement"><strong>Закупка</strong><span>procurement@example.com / procurement</span></button>' +
+        "</div></section>";
+      document.querySelector("#as-manager").onclick = () => run(() => login("manager"));
+      document.querySelector("#as-procurement").onclick = () => run(() => login("procurement"));
+    }
+    function tabs() {
+      return '<div class="tabs">' + TABS.map(([id, title]) =>
+        '<button class="' + (state.tab === id ? "on" : "") + '" data-tab="' + id + '">' + title + "</button>"
+      ).join("") + "</div>";
+    }
+    function bindTabs() {
+      app.querySelectorAll("[data-tab]").forEach((button) => {
+        button.onclick = () => { state.tab = button.dataset.tab; render(); };
+      });
+    }
+
+    function renderBoard() {
+      const columns = STATUSES.map(([code, title]) => {
+        const cards = state.orders.filter((order) => order.status === code).map((order) =>
+          '<button class="card' + (order.id === state.selected ? " on" : "") + '" data-id="' + order.id + '">' +
+            "<b>" + esc(order.number) + "</b><div>" + esc(customerName(order.customer_id)) + "</div>" +
+            '<div class="' + (isOverdue(order) ? "overdue" : "muted") + '">' + esc(order.deadline_date || "без срока") + "</div></button>"
+        ).join("");
+        return '<section class="col"><h3>' + title + "</h3>" + (cards || '<p class="muted">Пусто</p>') + "</section>";
+      }).join("");
+      const statusOptions = '<option value="">Все статусы</option>' + STATUSES.map(([code, title]) =>
+        '<option value="' + code + '"' + (state.filterStatus === code ? " selected" : "") + ">" + title + "</option>"
+      ).join("");
+      app.innerHTML = tabs() +
+        '<div class="row" style="margin-bottom:12px">' +
+          '<button id="create"' + (manager() ? "" : " disabled") + ">Новый заказ</button>" +
+          '<select id="f-status">' + statusOptions + "</select>" +
+          '<select id="f-customer"><option value="">Все заказчики</option>' +
+            options(state.customers, (item) => item.name, state.filterCustomer) + "</select>" +
+          '<label class="chk"><input id="f-overdue" type="checkbox"' + (state.filterOverdue ? " checked" : "") + "> Просроченные</label>" +
+        "</div>" +
+        '<div class="layout"><div class="board">' + columns + "</div>" +
+          '<section class="detail" id="detail"></section></div>';
+      bindTabs();
+      document.querySelector("#create").onclick = () => run(createOrder);
+      document.querySelector("#f-status").onchange = (event) => run(async () => { state.filterStatus = event.target.value; await refresh(); });
+      document.querySelector("#f-customer").onchange = (event) => run(async () => { state.filterCustomer = event.target.value; await refresh(); });
+      document.querySelector("#f-overdue").onchange = (event) => run(async () => { state.filterOverdue = event.target.checked; await refresh(); });
+      app.querySelectorAll(".card").forEach((card) => { card.onclick = () => run(() => openOrder(card.dataset.id)); });
+      renderDetail();
+    }
+
+    function renderDetail() {
+      const box = document.querySelector("#detail");
+      const order = state.order && state.order.id === state.selected ? state.order : state.orders.find((item) => item.id === state.selected);
+      if (!order) {
+        box.innerHTML = "<h2>Заказ</h2><p class=\"muted\">Выберите карточку или создайте заказ. Фильтр «Просроченные» ходит в API с overdue=true.</p>";
+        return;
+      }
+      const draft = order.status === "draft";
+      const buying = order.status === "confirmed" || order.status === "in_procurement";
+      const percent = state.summary ? state.summary.percent_received : 0;
+      const by = state.summary ? Object.entries(state.summary.by_status).map(([key, count]) => LINE[key] + ": " + count).join(" · ") : "";
+      const templateId = state.templateId || state.templates.find((item) => item.name.includes("Разведчик"))?.id || state.templates[0]?.id;
+      const partId = state.partId || state.parts[0]?.id;
+      const rows = state.lines.map((line) => {
+        const next = NEXT[line.procurement_status];
+        const move = next && buyer() && buying
+          ? '<button data-line="' + line.id + '" data-next="' + next + '">' + LINE[next] + "</button>" : "";
+        const cancelLine = buyer() && buying && line.procurement_status !== "received" && line.procurement_status !== "cancelled"
+          ? '<button class="secondary" data-line="' + line.id + '" data-next="cancelled">Отменить позицию</button>' : "";
+        const edit = draft && manager()
+          ? '<div class="row"><input data-qty="' + line.id + '" type="number" min="0.001" step="0.001" value="' + esc(qty(line.quantity)) + '" style="width:90px">' +
+            '<input data-note="' + line.id + '" value="' + esc(line.note || "") + '" placeholder="примечание">' +
+            '<button class="secondary" data-save="' + line.id + '">Сохранить</button>' +
+            '<button class="danger" data-del="' + line.id + '">Удалить</button></div>' : "";
+        const extra = buying && buyer()
+          ? '<div class="row"><input data-supplier="' + line.id + '" value="' + esc(line.supplier_name || "") + '" placeholder="поставщик">' +
+            '<input data-expected="' + line.id + '" type="date" value="' + esc(line.expected_delivery_date || "") + '">' +
+            '<button class="secondary" data-proc="' + line.id + '">Данные закупки</button></div>' : "";
+        return "<tr><td><b>" + esc(line.part_sku || "запчасть") + "</b><div class=\"muted\">" + esc(line.part_name || "") + "</div></td>" +
+          "<td>" + esc(qty(line.quantity)) + "</td><td>" + (line.source === "manual" ? "вручную" : "BOM") + "</td>" +
+          "<td>" + LINE[line.procurement_status] + "<div class=\"row\">" + move + cancelLine + "</div>" + edit + extra + "</td></tr>";
+      }).join("");
+      const draftTools = draft && manager()
+        ? '<div class="row"><select id="edit-customer">' + options(state.customers, (item) => item.name, order.customer_id) + "</select></div>" +
+          '<div class="row"><input id="edit-deadline" type="date" value="' + esc(order.deadline_date || "") + '">' +
+          '<input id="edit-description" value="' + esc(order.description || "") + '" placeholder="описание"></div>' +
+          '<div class="row"><button id="save-order" class="secondary">Сохранить заказ</button><button id="clear-deadline" class="secondary">Убрать срок</button></div>' +
+          '<div class="row"><select id="tpl">' + options(state.templates, (item) => item.name, templateId) + '</select><button id="apply">Применить BOM</button></div>' +
+          '<div class="row"><select id="part">' + options(state.parts, (item) => item.sku + " — " + item.name, partId) + '</select>' +
+          '<input id="add-qty" type="number" min="0.001" step="0.001" value="1" style="width:90px">' +
+          '<input id="add-note" placeholder="примечание"><button id="add">Добавить позицию</button></div>' +
+          '<div class="row"><button id="confirm">Подтвердить</button><button class="danger" id="cancel">Отменить заказ</button></div>'
+        : "";
+      const cancelOrder = !draft && order.status !== "cancelled" && order.status !== "completed" && manager()
+        ? '<div class="row"><button class="danger" id="cancel">Отменить заказ</button></div>' : "";
+      const bulk = buying && buyer() && state.lines.some((line) => line.procurement_status === "not_ordered")
+        ? '<div class="row"><button id="bulk" class="secondary">Заказать все незаказанные</button></div>' : "";
+      box.innerHTML =
+        "<h2>" + esc(order.number) + "</h2>" +
+        "<p>" + esc(customerName(order.customer_id)) + " · " + esc(order.order_type) + " · " + esc(order.status) + "</p>" +
+        '<div class="muted">Получено ' + percent + "% · " + esc(by) + "</div>" +
+        '<div class="bar"><span style="width:' + Math.max(0, Math.min(100, percent)) + '%"></span></div>' +
+        draftTools + cancelOrder + bulk +
+        "<table><thead><tr><th>Запчасть</th><th>Кол-во</th><th>Откуда</th><th>Закупка</th></tr></thead><tbody>" +
+        (rows || '<tr><td colspan="4" class="muted">Позиций нет</td></tr>') + "</tbody></table>";
+
+      const saveOrder = document.querySelector("#save-order");
+      if (saveOrder) saveOrder.onclick = () => run(() => patchOrder(order.id, false));
+      const clearDeadline = document.querySelector("#clear-deadline");
+      if (clearDeadline) clearDeadline.onclick = () => run(() => patchOrder(order.id, true));
+      const apply = document.querySelector("#apply");
+      if (apply) apply.onclick = () => run(() => applyTemplate(order.id));
+      const add = document.querySelector("#add");
+      if (add) add.onclick = () => run(() => addLine(order.id));
+      const confirm = document.querySelector("#confirm");
+      if (confirm) confirm.onclick = () => run(() => act(order.id, "confirm"));
+      const cancel = document.querySelector("#cancel");
+      if (cancel) cancel.onclick = () => run(() => act(order.id, "cancel"));
+      const bulkButton = document.querySelector("#bulk");
+      if (bulkButton) bulkButton.onclick = () => run(() => bulkOrder(order.id));
+      box.querySelectorAll("[data-line]").forEach((button) => {
+        button.onclick = () => run(() => moveLine(order.id, button.dataset.line, button.dataset.next));
+      });
+      box.querySelectorAll("[data-save]").forEach((button) => {
+        button.onclick = () => run(() => saveLine(order.id, button.dataset.save));
+      });
+      box.querySelectorAll("[data-del]").forEach((button) => {
+        button.onclick = () => run(() => deleteLine(order.id, button.dataset.del));
+      });
+      box.querySelectorAll("[data-proc]").forEach((button) => {
+        button.onclick = () => run(() => saveProcurement(order.id, button.dataset.proc));
+      });
+    }
+
+    function renderCustomers() {
+      const rows = (state.customerHits || state.customers).map((item) =>
+        "<tr><td><b>" + esc(item.name) + "</b><div class=\"muted\">" + esc(item.contact_person || "") + " " + esc(item.email || "") + "</div></td>" +
+        '<td><button class="secondary" data-open="' + item.id + '">Открыть</button> ' +
+        (manager() ? '<button class="danger" data-del="' + item.id + '">Удалить</button>' : "") + "</td></tr>"
+      ).join("");
+      const picked = state.pickedCustomer;
+      app.innerHTML = tabs() + '<div class="layout"><section class="panel"><h2>Заказчики</h2>' +
+        '<div class="row"><input id="q" placeholder="поиск по названию"><button id="search" class="secondary">Найти</button></div>' +
+        (manager() ? '<div class="row"><input id="c-name" placeholder="название"><input id="c-contact" placeholder="контакт"><input id="c-phone" placeholder="телефон"><input id="c-email" placeholder="email"></div><textarea id="c-notes" placeholder="заметки"></textarea><div class="row"><button id="c-save">Сохранить заказчика</button></div>' : "") +
+        "<table><tbody>" + (rows || '<tr><td class="muted">Никого нет</td></tr>') + "</tbody></table></section>" +
+        '<section class="panel"><h2>Карточка</h2>' +
+        (picked ? "<p><b>" + esc(picked.name) + "</b></p><p class=\"muted\">" + esc(picked.phone || "") + "<br>" + esc(picked.email || "") + "<br>" + esc(picked.notes || "") + "</p><p class=\"muted\">Загружено через GET /customers/{id}</p>" : '<p class="muted">Откройте строку, чтобы запросить карточку по id.</p>') +
+        "</section></div>";
+      bindTabs();
+      document.querySelector("#search").onclick = () => run(searchCustomers);
+      const save = document.querySelector("#c-save");
+      if (save) save.onclick = () => run(saveCustomer);
+      app.querySelectorAll("[data-open]").forEach((button) => { button.onclick = () => run(() => openCustomer(button.dataset.open)); });
+      app.querySelectorAll("[data-del]").forEach((button) => { button.onclick = () => run(() => removeCustomer(button.dataset.del)); });
+    }
+    function renderParts() {
+      const rows = (state.partHits || state.parts).map((item) =>
+        "<tr><td><b>" + esc(item.sku) + "</b><div class=\"muted\">" + esc(item.name) + (item.is_active ? "" : " · архив") + "</div></td>" +
+        '<td><button class="secondary" data-open="' + item.id + '">Открыть</button> ' +
+        (manager() && item.is_active ? '<button class="danger" data-del="' + item.id + '">В архив</button>' : "") + "</td></tr>"
+      ).join("");
+      const picked = state.pickedPart;
+      app.innerHTML = tabs() + '<div class="layout"><section class="panel"><h2>Запчасти</h2>' +
+        '<div class="row"><input id="q" placeholder="артикул или название"><label class="chk"><input id="inactive" type="checkbox"> С архивом</label><button id="search" class="secondary">Найти</button></div>' +
+        (manager() ? '<div class="row"><input id="p-sku" placeholder="артикул"><input id="p-name" placeholder="название"><input id="p-unit" placeholder="ед." value="шт"><input id="p-cat" placeholder="категория"></div><div class="row"><button id="p-save">Сохранить запчасть</button><input id="csv" type="file" accept=".csv,text/csv"><button id="import" class="secondary">Импорт CSV</button></div><p class="muted">CSV: sku,name,unit,category. Повтор артикула пропускается.</p>' : "") +
+        "<table><tbody>" + (rows || '<tr><td class="muted">Ничего нет</td></tr>') + "</tbody></table></section>" +
+        '<section class="panel"><h2>Карточка</h2>' +
+        (picked ? "<p><b>" + esc(picked.sku) + "</b> " + esc(picked.name) + "</p><p class=\"muted\">" + esc(picked.unit) + " · " + esc(picked.category || "без категории") + "<br>Активна: " + (picked.is_active ? "да" : "нет") + "</p>" : '<p class="muted">Откройте строку, чтобы запросить запчасть по id.</p>') +
+        "</section></div>";
+      bindTabs();
+      document.querySelector("#search").onclick = () => run(searchParts);
+      const save = document.querySelector("#p-save");
+      if (save) save.onclick = () => run(savePart);
+      const imp = document.querySelector("#import");
+      if (imp) imp.onclick = () => run(importParts);
+      app.querySelectorAll("[data-open]").forEach((button) => { button.onclick = () => run(() => openPart(button.dataset.open)); });
+      app.querySelectorAll("[data-del]").forEach((button) => { button.onclick = () => run(() => archivePart(button.dataset.del)); });
+    }
+    function renderBom() {
+      const list = state.bomHits || state.templates;
+      const current = state.pickedBom || list[0];
+      const items = current ? current.items.map((item) => {
+        const part = state.parts.find((row) => row.id === item.part_id);
+        return "<tr><td>" + esc(part ? part.sku : item.part_id) + "</td><td>" + esc(qty(item.quantity)) +
+          "</td><td>" + (item.is_optional ? "можно не ставить" : "обязательна") + "</td><td>" +
+          (manager() ? '<button class="secondary" data-item="' + item.id + '">+1</button> <button class="danger" data-drop="' + item.id + '">Удалить</button>' : "") +
+          "</td></tr>";
+      }).join("") : "";
+      const preview = state.preview.map((item) =>
+        "<div>" + esc(item.sku) + " · " + esc(item.name) + " · " + esc(qty(item.quantity)) + " " + esc(item.unit) + "</div>"
+      ).join("");
+      app.innerHTML = tabs() + '<section class="panel"><h2>Шаблоны BOM</h2>' +
+        '<div class="row"><select id="bom">' + options(list, (item) => item.name + (item.is_active ? "" : " (архив)"), current?.id) + "</select>" +
+        '<label class="chk"><input id="inactive" type="checkbox"> С архивом</label><button id="reload" class="secondary">Обновить</button></div>' +
+        (manager() ? '<div class="row"><input id="b-code" placeholder="код"><input id="b-name" placeholder="название"><input id="b-line" placeholder="линейка"><input id="b-ver" placeholder="версия" value="1.0"><button id="b-save">Новый шаблон</button></div>' +
+          (current ? '<div class="row"><input id="e-code" value="' + esc(current.code) + '"><input id="e-name" value="' + esc(current.name) + '"><input id="e-line" value="' + esc(current.product_line || "") + '"><input id="e-ver" value="' + esc(current.version) + '"><button id="b-patch" class="secondary">Сохранить шаблон</button><button id="b-arch" class="danger">В архив</button></div><div class="row"><select id="b-part">' + options(state.parts, (item) => item.sku + " — " + item.name, state.partId) + '</select><input id="b-qty" type="number" min="0.001" step="0.001" value="1" style="width:90px"><label class="chk"><input id="b-opt" type="checkbox"> необязательная</label><button id="b-add" class="secondary">Добавить в шаблон</button></div>' : "") : "") +
+        "<table><thead><tr><th>Запчасть</th><th>Кол-во</th><th></th><th></th></tr></thead><tbody>" + (items || '<tr><td colspan="4" class="muted">Позиций нет</td></tr>') + "</tbody></table>" +
+        '<div class="row"><input id="mult" type="number" min="1" value="2" style="width:90px"><button id="preview" class="secondary">Предпросмотр на N изделий</button></div>' +
+        '<div id="preview-box">' + (preview || '<p class="muted">Предпросмотр умножает количество позиций шаблона.</p>') + "</div></section>";
+      bindTabs();
+      document.querySelector("#bom").onchange = (event) => {
+        state.pickedBom = list.find((item) => item.id === event.target.value) || null;
+        state.preview = [];
+        render();
+      };
+      document.querySelector("#reload").onclick = () => run(reloadBom);
+      const save = document.querySelector("#b-save");
+      if (save) save.onclick = () => run(createBom);
+      const patch = document.querySelector("#b-patch");
+      if (patch) patch.onclick = () => run(() => patchBom(current.id));
+      const arch = document.querySelector("#b-arch");
+      if (arch) arch.onclick = () => run(() => archiveBom(current.id));
+      const add = document.querySelector("#b-add");
+      if (add) add.onclick = () => run(() => addBomItem(current.id));
+      const previewButton = document.querySelector("#preview");
+      if (previewButton && current) previewButton.onclick = () => run(() => previewBom(current.id));
+      app.querySelectorAll("[data-item]").forEach((button) => {
+        button.onclick = () => run(() => bumpBomItem(current.id, button.dataset.item));
+      });
+      app.querySelectorAll("[data-drop]").forEach((button) => {
+        button.onclick = () => run(() => dropBomItem(current.id, button.dataset.drop));
+      });
+    }
+    function renderReports() {
+      const rows = state.deadlines.map((order) =>
+        '<div class="deadline" style="padding:8px 0;border-top:1px solid var(--line)"><button class="secondary" data-id="' + order.id + '">' + esc(order.number) + "</button> " +
+        esc(customerName(order.customer_id)) + ' <span class="' + (isOverdue(order) ? "overdue" : "muted") + '">' + esc(order.deadline_date) + " · " + esc(order.status) + "</span></div>"
+      ).join("");
+      app.innerHTML = tabs() + '<section class="panel"><h2>Сроки</h2>' +
+        '<div class="row"><input id="days" type="number" min="0" placeholder="ближайшие N дней" style="width:180px">' +
+        '<label class="chk"><input id="overdue" type="checkbox"> Просроченные</label><button id="load">Показать</button></div>' +
+        '<p class="muted">Без параметров — все открытые заказы со сроком. Оба фильтра вместе дают заказы, подходящие под любой из них.</p>' +
+        (rows || '<p class="muted">Нет заказов со сроком.</p>') + "</section>";
+      bindTabs();
+      document.querySelector("#load").onclick = () => run(loadReports);
+      app.querySelectorAll("[data-id]").forEach((button) => { button.onclick = () => run(() => openOrder(button.dataset.id)); });
+    }
+
+    async function createOrder() {
+      if (!state.customers.length) throw new Error("Нет заказчиков");
+      const customer = state.customers.find((item) => item.name === "АвиаТех") || state.customers[0];
+      const deadline = new Date();
+      deadline.setDate(deadline.getDate() + 21);
+      const order = await api("/orders", json("POST", {
+        customer_id: customer.id,
+        description: "Презентация: партия разведчиков",
+        deadline_date: deadline.toISOString().slice(0, 10),
+      }));
+      say("Черновик " + order.number + " создан");
+      state.filterStatus = "";
+      state.filterOverdue = false;
+      await refresh();
+      await openOrder(order.id);
+    }
+    async function patchOrder(orderId, clearDeadline) {
+      const body = {
+        customer_id: document.querySelector("#edit-customer").value,
+        description: document.querySelector("#edit-description").value,
+      };
+      body.deadline_date = clearDeadline ? null : (document.querySelector("#edit-deadline").value || null);
+      await api("/orders/" + orderId, json("PATCH", body));
+      say(clearDeadline ? "Срок убран" : "Заказ сохранён");
+      await refresh();
+    }
+    async function applyTemplate(orderId) {
+      state.templateId = document.querySelector("#tpl").value;
+      await api("/orders/" + orderId + "/apply-template", json("POST", { template_id: state.templateId }));
+      say("Позиции скопированы из шаблона");
+      await refresh();
+    }
+    async function addLine(orderId) {
+      state.partId = document.querySelector("#part").value;
+      const note = document.querySelector("#add-note").value.trim();
+      const body = { part_id: state.partId, quantity: document.querySelector("#add-qty").value };
+      if (note) body.note = note;
+      await api("/orders/" + orderId + "/lines", json("POST", body));
+      say("Ручная позиция добавлена");
+      await refresh();
+    }
+    async function saveLine(orderId, lineId) {
+      const note = document.querySelector('[data-note="' + lineId + '"]').value;
+      await api("/orders/" + orderId + "/lines/" + lineId, json("PATCH", {
+        quantity: document.querySelector('[data-qty="' + lineId + '"]').value,
+        note: note === "" ? null : note,
+      }));
+      say("Позиция сохранена");
+      await refresh();
+    }
+    async function deleteLine(orderId, lineId) {
+      await api("/orders/" + orderId + "/lines/" + lineId, { method: "DELETE" });
+      say("Позиция удалена");
+      await refresh();
+    }
+    async function act(orderId, name) {
+      const order = await api("/orders/" + orderId + "/" + name, { method: "POST" });
+      say(order.number + ": " + (STATUSES.find((item) => item[0] === order.status)?.[1] || order.status));
+      await refresh();
+    }
+    async function moveLine(orderId, lineId, status) {
+      await api("/orders/" + orderId + "/lines/" + lineId + "/procurement", json("PATCH", { procurement_status: status }));
+      say("Позиция: " + LINE[status]);
+      await refresh();
+    }
+    async function saveProcurement(orderId, lineId) {
+      const expected = document.querySelector('[data-expected="' + lineId + '"]').value;
+      await api("/orders/" + orderId + "/lines/" + lineId + "/procurement", json("PATCH", {
+        supplier_name: document.querySelector('[data-supplier="' + lineId + '"]').value || null,
+        expected_delivery_date: expected || null,
+      }));
+      say("Данные закупки сохранены");
+      await refresh();
+    }
+    async function bulkOrder(orderId) {
+      const payload = state.lines
+        .filter((line) => line.procurement_status === "not_ordered")
+        .slice(0, 50)
+        .map((line) => ({ line_id: line.id, procurement_status: "ordered" }));
+      await api("/orders/" + orderId + "/lines/procurement-bulk", json("PATCH", payload));
+      say("Незаказанные позиции переведены в «Заказано»");
+      await refresh();
+    }
+    async function searchCustomers() {
+      const q = document.querySelector("#q").value.trim();
+      state.customerHits = await api("/customers?limit=100&sort=name" + (q ? "&q=" + encodeURIComponent(q) : ""));
+      render();
+    }
+    async function openCustomer(id) {
+      state.pickedCustomer = await api("/customers/" + id);
+      const form = ["c-name", "c-contact", "c-phone", "c-email", "c-notes"];
+      render();
+      if (manager()) {
+        document.querySelector("#c-name").value = state.pickedCustomer.name || "";
+        document.querySelector("#c-contact").value = state.pickedCustomer.contact_person || "";
+        document.querySelector("#c-phone").value = state.pickedCustomer.phone || "";
+        document.querySelector("#c-email").value = state.pickedCustomer.email || "";
+        document.querySelector("#c-notes").value = state.pickedCustomer.notes || "";
+      }
+      form.forEach(() => {});
+    }
+    async function saveCustomer() {
+      const body = {
+        name: document.querySelector("#c-name").value,
+        contact_person: document.querySelector("#c-contact").value || null,
+        phone: document.querySelector("#c-phone").value || null,
+        email: document.querySelector("#c-email").value || null,
+        notes: document.querySelector("#c-notes").value || null,
+      };
+      if (state.pickedCustomer) {
+        await api("/customers/" + state.pickedCustomer.id, json("PATCH", body));
+        say("Заказчик обновлён");
+      } else {
+        state.pickedCustomer = await api("/customers", json("POST", body));
+        say("Заказчик создан");
+      }
+      state.customerHits = null;
+      await refresh();
+    }
+    async function removeCustomer(id) {
+      await api("/customers/" + id, { method: "DELETE" });
+      if (state.pickedCustomer?.id === id) state.pickedCustomer = null;
+      state.customerHits = null;
+      say("Заказчик удалён");
+      await refresh();
+    }
+    async function searchParts() {
+      const q = document.querySelector("#q").value.trim();
+      const inactive = document.querySelector("#inactive").checked;
+      const params = new URLSearchParams({ limit: "200" });
+      if (q) params.set("q", q);
+      if (inactive) params.set("include_inactive", "true");
+      state.partHits = await api("/parts?" + params.toString());
+      render();
+    }
+    async function openPart(id) {
+      state.pickedPart = await api("/parts/" + id);
+      render();
+      if (manager()) {
+        document.querySelector("#p-sku").value = state.pickedPart.sku;
+        document.querySelector("#p-name").value = state.pickedPart.name;
+        document.querySelector("#p-unit").value = state.pickedPart.unit;
+        document.querySelector("#p-cat").value = state.pickedPart.category || "";
+      }
+    }
+    async function savePart() {
+      const body = {
+        sku: document.querySelector("#p-sku").value,
+        name: document.querySelector("#p-name").value,
+        unit: document.querySelector("#p-unit").value || "шт",
+        category: document.querySelector("#p-cat").value || null,
+      };
+      if (state.pickedPart) {
+        await api("/parts/" + state.pickedPart.id, json("PATCH", body));
+        say("Запчасть обновлена");
+      } else {
+        state.pickedPart = await api("/parts", json("POST", body));
+        say("Запчасть создана");
+      }
+      state.partHits = null;
+      await refresh();
+    }
+    async function archivePart(id) {
+      await api("/parts/" + id, { method: "DELETE" });
+      state.partHits = null;
+      say("Запчасть в архиве");
+      await refresh();
+    }
+    async function importParts() {
+      const file = document.querySelector("#csv").files[0];
+      if (!file) throw new Error("Выберите CSV-файл");
+      const body = new FormData();
+      body.append("file", file);
+      const result = await api("/parts/import", { method: "POST", body });
+      say("Создано " + result.created + ", пропущено " + result.skipped + (result.errors.length ? ", ошибок " + result.errors.length : ""));
+      state.partHits = null;
+      await refresh();
+    }
+    async function reloadBom() {
+      const inactive = document.querySelector("#inactive").checked;
+      state.bomHits = await api("/bom-templates" + (inactive ? "?include_inactive=true" : ""));
+      state.pickedBom = state.bomHits.find((item) => item.id === state.pickedBom?.id) || state.bomHits[0] || null;
+      if (state.pickedBom) state.pickedBom = await api("/bom-templates/" + state.pickedBom.id);
+      render();
+    }
+    async function createBom() {
+      const created = await api("/bom-templates", json("POST", {
+        code: document.querySelector("#b-code").value,
+        name: document.querySelector("#b-name").value,
+        product_line: document.querySelector("#b-line").value || null,
+        version: document.querySelector("#b-ver").value || "1.0",
+      }));
+      say("Шаблон создан");
+      state.pickedBom = created;
+      state.bomHits = null;
+      await refresh();
+      state.tab = "bom";
+      render();
+    }
+    async function patchBom(id) {
+      state.pickedBom = await api("/bom-templates/" + id, json("PATCH", {
+        code: document.querySelector("#e-code").value,
+        name: document.querySelector("#e-name").value,
+        product_line: document.querySelector("#e-line").value || null,
+        version: document.querySelector("#e-ver").value,
+      }));
+      say("Шаблон сохранён");
+      state.bomHits = null;
+      await refresh();
+      state.tab = "bom";
+      render();
+    }
+    async function archiveBom(id) {
+      await api("/bom-templates/" + id, { method: "DELETE" });
+      say("Шаблон в архиве");
+      state.pickedBom = null;
+      state.bomHits = null;
+      await refresh();
+      state.tab = "bom";
+      render();
+    }
+    async function addBomItem(templateId) {
+      state.partId = document.querySelector("#b-part").value;
+      await api("/bom-templates/" + templateId + "/items", json("POST", {
+        part_id: state.partId,
+        quantity: document.querySelector("#b-qty").value,
+        is_optional: document.querySelector("#b-opt").checked,
+      }));
+      say("Позиция шаблона добавлена");
+      state.pickedBom = await api("/bom-templates/" + templateId);
+      state.bomHits = null;
+      await refresh();
+      state.tab = "bom";
+      render();
+    }
+    async function bumpBomItem(templateId, itemId) {
+      const item = state.pickedBom.items.find((row) => row.id === itemId);
+      await api("/bom-templates/" + templateId + "/items/" + itemId, json("PATCH", {
+        quantity: Number(item.quantity) + 1,
+      }));
+      state.pickedBom = await api("/bom-templates/" + templateId);
+      say("Количество в шаблоне увеличено");
+      render();
+    }
+    async function dropBomItem(templateId, itemId) {
+      await api("/bom-templates/" + templateId + "/items/" + itemId, { method: "DELETE" });
+      state.pickedBom = await api("/bom-templates/" + templateId);
+      say("Позиция убрана из шаблона");
+      render();
+    }
+    async function previewBom(templateId) {
+      const quantity = document.querySelector("#mult").value || "1";
+      state.preview = await api("/bom-templates/" + templateId + "/preview?quantity=" + encodeURIComponent(quantity));
+      render();
+    }
+    async function loadReports() {
+      const params = new URLSearchParams();
+      const days = document.querySelector("#days").value;
+      if (days !== "") params.set("due_in_days", days);
+      if (document.querySelector("#overdue").checked) params.set("overdue", "true");
+      const query = params.toString();
+      state.deadlines = await api("/reports/deadlines" + (query ? "?" + query : ""));
+      say("Отчёт обновлён");
+      render();
+    }
+
+    async function run(action) {
+      try { await action(); }
+      catch (error) { say(error.message || "Не получилось"); }
+    }
+    function render() {
+      renderSession();
+      document.querySelector("#tagline").textContent = state.me
+        ? "Все операции API с этого экрана"
+        : "Учёт заказов БПЛА";
+      if (!state.token) renderLogin();
+      else if (state.tab === "customers") renderCustomers();
+      else if (state.tab === "parts") renderParts();
+      else if (state.tab === "bom") renderBom();
+      else if (state.tab === "reports") renderReports();
+      else renderBoard();
+    }
+    render();
+    if (state.token) run(refresh);
+  </script>
+</body>
+</html>
