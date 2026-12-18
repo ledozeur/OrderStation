@@ -77,6 +77,7 @@ aside nav a.active { background: #2f6d4f; color: white; }
 .split { align-items: start; }
 .split table { flex: 1; }
 .card { flex-direction: column; max-width: 360px; }
+.card.form { max-width: 560px; gap: 8px; }
 table { width: 100%; border-collapse: collapse; background: white; }
 th, td { text-align: left; padding: 8px; border-bottom: 1px solid #eee6da; vertical-align: top; }
 .meter { height: 8px; background: #e7e1d6; border-radius: 99px; overflow: hidden; }
@@ -88,8 +89,28 @@ th, td { text-align: left; padding: 8px; border-bottom: 1px solid #eee6da; verti
 .role-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin-top: 20px; }
 .role-grid button { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; padding: 18px; background: white; color: #1c1915; border: 1px solid #d9d0c3; }
 .role-grid small, .role-grid span { color: #6e675d; }
-.report-row { align-items: center; justify-content: space-between; }
+.report-row { align-items: center; justify-content: space-between; gap: 12px; }
 .center { padding: 40px; }
+.banner {
+  border-radius: 10px;
+  padding: 10px 12px;
+  margin: 10px 0;
+  background: #f3ddd4;
+  color: #8a3418;
+}
+.banner strong { display: block; }
+.comment { padding: 8px 0; border-bottom: 1px solid #eee6da; }
+.comment span { display: block; }
+.week { display: grid; grid-template-columns: 36px 1fr 1fr auto; gap: 8px; align-items: center; }
+.section-gap { margin-top: 28px; }
+.tag {
+  display: inline-block;
+  border-radius: 99px;
+  padding: 2px 8px;
+  background: #e7e1d6;
+  font-size: 12px;
+}
+.tag.late { background: #f3ddd4; }
 .file { display: flex; flex-direction: column; gap: 6px; color: #6e675d; }
 
 @media (max-width: 1100px) {
