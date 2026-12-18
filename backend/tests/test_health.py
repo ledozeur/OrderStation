@@ -10,6 +10,13 @@ async def test_health(client: AsyncClient) -> None:
 
 
 @pytest.mark.asyncio
+async def test_unknown_api_is_not_the_frontend(client: AsyncClient) -> None:
+    response = await client.get("/api/v1/does-not-exist")
+    assert response.status_code == 404
+    assert response.json()["detail"] == "Not Found"
+
+
+@pytest.mark.asyncio
 async def test_present_page(client: AsyncClient) -> None:
     response = await client.get("/present")
     assert response.status_code == 200
