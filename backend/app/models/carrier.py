@@ -11,7 +11,9 @@ from sqlalchemy import (
     Time,
     UniqueConstraint,
     Uuid,
+    false,
     func,
+    true,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -24,7 +26,7 @@ class Carrier(Base):
     id: Mapped[uuid.UUID] = mapped_column(Uuid, primary_key=True, default=uuid.uuid4)
     name: Mapped[str] = mapped_column(String(255), index=True)
     phone: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="1")
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default=true())
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
     hours: Mapped[list["CarrierHours"]] = relationship(
@@ -48,6 +50,6 @@ class CarrierHours(Base):
     weekday: Mapped[int] = mapped_column(Integer)  # 1 = Пн ... 7 = Вс
     opens_at: Mapped[time | None] = mapped_column(Time, nullable=True)
     closes_at: Mapped[time | None] = mapped_column(Time, nullable=True)
-    is_closed: Mapped[bool] = mapped_column(Boolean, default=False, server_default="0")
+    is_closed: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
 
     carrier: Mapped["Carrier"] = relationship(back_populates="hours")
