@@ -1,3 +1,4 @@
+import logging
 from datetime import UTC, date, datetime
 from uuid import UUID
 
@@ -8,7 +9,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.models.order import Order, OrderLine, OrderStatus, ProcurementStatus
 from app.models.part import Part
 from app.schemas.procurement import OrderLineRead, ProcurementBulkItem
-from app.services import order_service
+from app.services import max_notify, order_service
+
+logger = logging.getLogger(__name__)
 
 ALLOWED_PROCUREMENT_TRANSITIONS: dict[ProcurementStatus, set[ProcurementStatus]] = {
     ProcurementStatus.not_ordered: {
@@ -121,6 +124,25 @@ def _apply_line_procurement_changes(
         line.note = note
 
 
+async def _notify_procurement_updated(db: AsyncSession, order: Order, line: OrderLine) -> None:
+    part = await db.get(Part, line.part_id)
+    sku = part.sku if part is not None else str(line.part_id)
+    delivery_str = (
+        line.expected_delivery_date.isoformat()
+        if line.expected_delivery_date is not None
+        else "не указана"
+    )
+    text = (
+        f"Заказ {order.number} | Артикул: {sku} | "
+        f"Статус: {line.procurement_status.value} | "
+        f"Ожидаемая поставка: {delivery_str}"
+    )
+    try:
+        await max_notify.notify(text)
+    except Exception:
+        logger.exception("Сбой при отправке уведомления MAX для позиции %s", line.id)
+
+
 async def update_line_procurement(
     db: AsyncSession,
     order_id: UUID,
@@ -150,6 +172,7 @@ async def update_line_procurement(
     await order_service.sync_status_from_lines(db, order_id)
     await db.commit()
     await db.refresh(line)
+    await _notify_procurement_updated(db, order, line)
     return line
 
 
