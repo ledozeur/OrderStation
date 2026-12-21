@@ -6,7 +6,8 @@ from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.models.order import Order, OrderLine, OrderStatus, ProcurementStatus
-from app.schemas.report import ProcurementSummaryRead
+from app.models.part import Part
+from app.schemas.report import PartDeliveryRead, ProcurementSummaryRead
 
 # Заказы в этих статусах уже закрыты: срок у них не «горит» и просроченными они не считаются.
 CLOSED_STATUSES = (OrderStatus.completed, OrderStatus.cancelled)
@@ -88,3 +89,69 @@ async def get_procurement_summary(db: AsyncSession, order_id: UUID) -> Procureme
     return ProcurementSummaryRead(
         order_id=order_id, total_lines=total, by_status=by_status, percent_received=percent
     )
+
+
+ACTIVE_DELIVERY_STATUSES = (ProcurementStatus.ordered, ProcurementStatus.in_transit)
+
+
+async def list_part_deliveries(
+    db: AsyncSession,
+    *,
+    due_in_days: int | None = None,
+    overdue: bool = False,
+    today: date | None = None,
+) -> list[PartDeliveryRead]:
+    """Ожидаемые поставки запчастей по позициям в статусах `ordered` и `in_transit`.
+
+    - Позиции без `expected_delivery_date` (NULL) исключаются.
+    - `received` и `cancelled` не попадают в список.
+    - `overdue=True` — дата поставки раньше сегодняшнего дня.
+    - `due_in_days=N` — дата поставки в интервале [сегодня, сегодня + N] включительно.
+    - Оба параметра — объединение (опаздывают ИЛИ приедут в ближайшие N дней).
+    """
+    today = today or date.today()
+
+    stmt = (
+        select(
+            Order.id.label("order_id"),
+            Order.number.label("order_number"),
+            Part.sku.label("part_sku"),
+            Part.name.label("part_name"),
+            OrderLine.expected_delivery_date,
+            OrderLine.procurement_status,
+        )
+        .join(Order, OrderLine.order_id == Order.id)
+        .join(Part, OrderLine.part_id == Part.id)
+        .where(
+            OrderLine.expected_delivery_date.is_not(None),
+            OrderLine.procurement_status.in_(ACTIVE_DELIVERY_STATUSES),
+        )
+    )
+
+    conditions: list[ColumnElement[bool]] = []
+    if overdue:
+        conditions.append(OrderLine.expected_delivery_date < today)
+    if due_in_days is not None:
+        conditions.append(
+            OrderLine.expected_delivery_date.between(today, today + timedelta(days=due_in_days))
+        )
+    if conditions:
+        stmt = stmt.where(or_(*conditions))
+
+    stmt = stmt.order_by(
+        OrderLine.expected_delivery_date.asc(),
+        Order.number.asc(),
+        Part.sku.asc(),
+    )
+    result = await db.execute(stmt)
+    return [
+        PartDeliveryRead(
+            order_id=row.order_id,
+            order_number=row.order_number,
+            part_sku=row.part_sku,
+            part_name=row.part_name,
+            expected_delivery_date=row.expected_delivery_date,
+            procurement_status=row.procurement_status,
+        )
+        for row in result.all()
+    ]
