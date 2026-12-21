@@ -8,7 +8,7 @@ from app.database import get_db
 from app.dependencies import CurrentUser
 from app.models.order import Order
 from app.schemas.order import OrderRead
-from app.schemas.report import ProcurementSummaryRead
+from app.schemas.report import ProcurementSummaryRead, UnorderedOrderRead
 from app.services import reporting_service
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -58,3 +58,20 @@ async def procurement_summary(
     _: CurrentUser, db: DbSession, order_id: UUID
 ) -> ProcurementSummaryRead:
     return await reporting_service.get_procurement_summary(db, order_id)
+
+
+@router.get(
+    "/unordered",
+    response_model=list[UnorderedOrderRead],
+    summary="Заказы с незаказанными позициями",
+    description=(
+        "Подтверждённые (`confirmed`) и находящиеся в закупке (`in_procurement`) заказы, "
+        "в которых есть хотя бы одна позиция в статусе `not_ordered`. "
+        "`draft`, `completed` и `cancelled` в отчёт не попадают."
+    ),
+)
+async def unordered_orders_report(
+    _: CurrentUser,
+    db: DbSession,
+) -> list[UnorderedOrderRead]:
+    return await reporting_service.list_unordered_orders(db)

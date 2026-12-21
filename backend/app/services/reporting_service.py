@@ -5,8 +5,10 @@ from fastapi import HTTPException, status
 from sqlalchemy import ColumnElement, and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.models.customer import Customer
 from app.models.order import Order, OrderLine, OrderStatus, ProcurementStatus
-from app.schemas.report import ProcurementSummaryRead
+from app.models.part import Part
+from app.schemas.report import ProcurementSummaryRead, UnorderedOrderRead
 
 # Заказы в этих статусах уже закрыты: срок у них не «горит» и просроченными они не считаются.
 CLOSED_STATUSES = (OrderStatus.completed, OrderStatus.cancelled)
@@ -88,3 +90,50 @@ async def get_procurement_summary(db: AsyncSession, order_id: UUID) -> Procureme
     return ProcurementSummaryRead(
         order_id=order_id, total_lines=total, by_status=by_status, percent_received=percent
     )
+
+
+ACTIVE_ORDER_STATUSES = (OrderStatus.confirmed, OrderStatus.in_procurement)
+
+
+async def list_unordered_orders(db: AsyncSession) -> list[UnorderedOrderRead]:
+    """Заказы в статусах `confirmed` и `in_procurement`, где есть позиции `not_ordered`.
+
+    - `draft`, `completed` и `cancelled` исключаются.
+    - Для каждого подходящего заказа возвращает количество незаказанных позиций
+      и отсортированный список уникальных артикулов (`sku`).
+    """
+    stmt = (
+        select(
+            Order.id.label("order_id"),
+            Order.number.label("order_number"),
+            Customer.name.label("customer_name"),
+            Part.sku.label("part_sku"),
+        )
+        .join(Customer, Order.customer_id == Customer.id)
+        .join(OrderLine, OrderLine.order_id == Order.id)
+        .join(Part, OrderLine.part_id == Part.id)
+        .where(
+            Order.status.in_(ACTIVE_ORDER_STATUSES),
+            OrderLine.procurement_status == ProcurementStatus.not_ordered,
+        )
+        .order_by(Order.deadline_date.asc().nulls_last(), Order.number.asc(), Part.sku.asc())
+    )
+    result = await db.execute(stmt)
+
+    grouped: dict[UUID, UnorderedOrderRead] = {}
+    for row in result.all():
+        entry = grouped.get(row.order_id)
+        if entry is None:
+            entry = UnorderedOrderRead(
+                order_id=row.order_id,
+                order_number=row.order_number,
+                customer_name=row.customer_name,
+                not_ordered_count=0,
+                skus=[],
+            )
+            grouped[row.order_id] = entry
+        entry.not_ordered_count += 1
+        if row.part_sku not in entry.skus:
+            entry.skus.append(row.part_sku)
+
+    return list(grouped.values())

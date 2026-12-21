@@ -21,3 +21,11 @@ class ProcurementSummaryRead(BaseModel):
         ),
         examples=[30.0],
     )
+
+
+class UnorderedOrderRead(BaseModel):
+    order_id: UUID
+    order_number: str
+    customer_name: str
+    not_ordered_count: int
+    skus: list[str]
