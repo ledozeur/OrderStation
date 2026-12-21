@@ -15,6 +15,8 @@ class Settings(BaseSettings):
     secret_key: str = "dev-insecure-key"
     access_token_expire_minutes: int = 480
     api_v1_prefix: str = "/api/v1"
+    max_bot_token: str = ""
+    max_chat_id: str = ""
 
 
 @lru_cache
