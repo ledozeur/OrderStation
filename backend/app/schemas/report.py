@@ -1,3 +1,4 @@
+from datetime import date
 from uuid import UUID
 
 from pydantic import BaseModel, Field
@@ -21,3 +22,12 @@ class ProcurementSummaryRead(BaseModel):
         ),
         examples=[30.0],
     )
+
+
+class PartDeliveryRead(BaseModel):
+    order_id: UUID
+    order_number: str
+    part_sku: str
+    part_name: str
+    expected_delivery_date: date
+    procurement_status: ProcurementStatus

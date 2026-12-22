@@ -8,7 +8,7 @@ from app.database import get_db
 from app.dependencies import CurrentUser
 from app.models.order import Order
 from app.schemas.order import OrderRead
-from app.schemas.report import ProcurementSummaryRead
+from app.schemas.report import PartDeliveryRead, ProcurementSummaryRead
 from app.services import reporting_service
 
 router = APIRouter(prefix="/reports", tags=["reports"])
@@ -58,3 +58,28 @@ async def procurement_summary(
     _: CurrentUser, db: DbSession, order_id: UUID
 ) -> ProcurementSummaryRead:
     return await reporting_service.get_procurement_summary(db, order_id)
+
+
+@router.get(
+    "/part-deliveries",
+    response_model=list[PartDeliveryRead],
+    summary="Ожидаемые и опаздывающие поставки запчастей",
+    description=(
+        "Позиции заказов в статусах `ordered` и `in_transit` с заполненной датой поставки "
+        "`expected_delivery_date`. Позиции без даты, а также `received` и `cancelled` не "
+        "включаются. `overdue=true` — опаздывающие (дата раньше сегодняшней). "
+        "`due_in_days=N` — дата в интервале от сегодня до сегодня + N дней включительно."
+    ),
+)
+async def part_deliveries_report(
+    _: CurrentUser,
+    db: DbSession,
+    due_in_days: Annotated[
+        int | None,
+        Query(ge=0, le=3650, description="Поставка ожидается в ближайшие N дней."),
+    ] = None,
+    overdue: Annotated[bool, Query(description="Только опаздывающие поставки.")] = False,
+) -> list[PartDeliveryRead]:
+    return await reporting_service.list_part_deliveries(
+        db, due_in_days=due_in_days, overdue=overdue
+    )
